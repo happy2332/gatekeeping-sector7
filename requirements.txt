@@ -4,6 +4,6 @@ Werkzeug==3.1.9
 Jinja2==3.1.6
 MarkupSafe==3.0.3
 itsdangerous==2.2.0
-click==8.4.1
+click==8.5.1
 blinker==1.9.0
 gunicorn==27.0.1
