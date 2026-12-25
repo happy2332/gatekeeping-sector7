@@ -2,3 +2,5 @@
 cache/
 out/
 __pycache__/
+# Narration scripts name real residents/houses; kept out of the public repo
+narration/

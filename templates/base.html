@@ -13,7 +13,6 @@
     <nav>
       <a href="{{ url_for('index') }}">Find</a>
       <a href="{{ url_for('me') }}">My profile</a>
-      {% if is_guard %}<a href="{{ url_for('vehicle_new') }}">Add</a>{% endif %}
       {% if is_guard %}<a href="{{ url_for('gate') }}">Gate</a>{% endif %}
       {% if is_admin %}
         <a href="{{ url_for('inside_view') }}">Today</a>

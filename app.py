@@ -592,13 +592,13 @@ def vehicles_list():
 
 
 @app.route("/vehicles/new")
-@guard_required
+@admin_required
 def vehicle_new():
     return render_template("vehicle_new.html")
 
 
 @app.route("/houses/new", methods=["POST"])
-@guard_required
+@admin_required
 def house_create():
     number = validate_house_number(request.form.get("number", ""))
     if number is None:

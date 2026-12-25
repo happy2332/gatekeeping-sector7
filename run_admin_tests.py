@@ -165,8 +165,13 @@ post("/logout")
 status, body, _ = post("/login", form={"password": GUARD_PASSWORD if (GUARD_PASSWORD := os.environ.get('GUARD_PASSWORD','guard')) else 'guard'})
 status, _, _ = get("/admin")
 check("guard cannot reach /admin (redirected to login)", status in (301, 302))
-status, _, _ = post("/houses/new", form={"number": "555", "floor": "ground", "owner_name": "X", "phone": "1"})
-check("guard CAN create houses (residents can too)", status in (200, 302) and status not in (401, 403))
+status, _, loc = post("/houses/new", form={"number": "555", "floor": "ground", "owner_name": "X",
+                                           "phone": "9000000555", "plate": "GUARDADD1"})
+check("guard can NOT add houses/vehicles (sent to sign-in)", status in (301, 302) and "/login" in (loc or ""), f"{status} {loc}")
+status, _, loc = get("/vehicles/new")
+check("guard can NOT open the Add page", status in (301, 302) and "/login" in (loc or ""), f"{status} {loc}")
+_, body, _ = get("/gate")
+check("guard menu has no Add link", ">Add<" not in body and "/vehicles/new" not in body)
 # But guard CAN log via api/log
 status, _, _ = post("/api/log",
     json_body={"plate": "GUARD1", "direction": "in", "kind": "visitor",
