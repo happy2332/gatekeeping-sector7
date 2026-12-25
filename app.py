@@ -1477,13 +1477,30 @@ def sms_hook():
     if not SMS_HOOK_SECRET:
         return jsonify({"error": "disabled"}), 404
     raw = request.get_data()  # exact bytes the phone signed
+    # Two ways to prove the request is from the admin's phone (HTTPS only):
+    #  - X-Signature: HMAC-SHA256(secret, raw body), lowercase hex (SMS forwarder app)
+    #  - X-Hook-Token: the secret itself (MacroDroid's HTTP Request can't do HMAC)
+    sig = request.headers.get("X-Signature", "").strip().lower()
+    token = request.headers.get("X-Hook-Token", "").strip()
     expected = hmac.new(SMS_HOOK_SECRET.encode(), raw, hashlib.sha256).hexdigest()
-    if not hmac.compare_digest(expected, request.headers.get("X-Signature", "").strip().lower()):
+    signed_ok = bool(sig) and hmac.compare_digest(expected, sig)
+    token_ok = bool(token) and hmac.compare_digest(SMS_HOOK_SECRET.encode(), token.encode())
+    if not (signed_ok or token_ok):
         return jsonify({"error": "bad signature"}), 401
+    # Accept JSON (strict=False tolerates raw newlines that MacroDroid's magic
+    # text inserts unescaped) or form/query fields.
+    data = {}
     try:
-        data = json.loads(raw.decode("utf-8"))
+        data = json.loads(raw.decode("utf-8"), strict=False) if raw.strip() else {}
     except (ValueError, UnicodeDecodeError):
-        return jsonify({"result": "ignored", "why": "not json"}), 200
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    for key in ("from", "text"):
+        if not data.get(key):
+            data[key] = request.values.get(key, "")
+    app.logger.info("sms hook: from=%s code=%s", normalize_phone(str(data.get("from", ""))),
+                    (PIN_CODE_RE.search(str(data.get("text", ""))) or [None, None])[1])
     # Ignore stale deliveries (the app retries; a captured request can't be replayed later).
     stamp = data.get("receivedStamp")
     if isinstance(stamp, (int, float)):

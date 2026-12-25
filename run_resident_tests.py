@@ -283,6 +283,37 @@ check("repeat delivery is harmless", res.get("result") == "ignored", res)
 st, res = hook({"from": "+919810000513", "text": "hello", "receivedStamp": now_ms})
 check("unrelated SMS ignored", res.get("result") == "ignored", res)
 
+section("SMS HOOK VIA MACRODROID (token header)")
+
+
+def hook_token(raw, token=HOOK_SECRET, ctype="application/json"):
+    r = urllib.request.Request(BASE + "/hooks/sms", data=raw, method="POST")
+    r.add_header("Content-Type", ctype)
+    if token is not None:
+        r.add_header("X-Hook-Token", token)
+    try:
+        with urllib.request.urlopen(r, timeout=10) as resp:
+            return resp.status, json.loads(resp.read())
+    except urllib.error.HTTPError as e:
+        return e.code, {}
+
+
+frank = Client()
+code_f = request_pin(frank, "9810000514")
+# MacroDroid pastes the SMS text as-is, so the JSON has a raw newline in it.
+raw = ('{"from":"+919810000514","text":"Gatekeeper PIN request ' + code_f + '\nAdmin: https://x/admin/pin/' + code_f + '"}').encode()
+st, _ = hook_token(raw, token="wrong")
+check("token: wrong token rejected (401)", st == 401, st)
+st, _ = hook_token(raw, token=None)
+check("token: no token rejected (401)", st == 401, st)
+st, res = hook_token(raw)
+check("token: right token + raw-newline JSON auto-approves", res.get("result") == "approved" and status(frank) == "approved", res)
+grace = Client()
+code_g = request_pin(grace, "9810000515")
+form = urllib.parse.urlencode({"from": "9810000515", "text": f"Gatekeeper PIN request {code_g}"}).encode()
+st, res = hook_token(form, ctype="application/x-www-form-urlencoded")
+check("token: form-encoded body also works", res.get("result") == "approved", res)
+
 section("RATE LIMIT")
 spam = Client()
 codes = [request_pin(spam, "9810000777") for _ in range(4)]
