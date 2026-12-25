@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% block title %}{{ 'Edit user' if prof else 'Add user' }}{% endblock %}
+{% block content %}
+<section class="card" style="max-width:520px;margin:1rem auto">
+  <h1 style="margin:0">{{ 'Edit user' if prof else 'Add user' }}</h1>
+  {% if not prof %}<p class="muted" style="margin:.4rem 0 0">New user for {{ phone | phone }}.</p>{% endif %}
+  {% set form_action = url_for('admin_profile', phone=phone[3:]) %}
+  {% set cancel_url = url_for('vehicle_new') %}
+  {% include "_profile_form.html" %}
+</section>
+{% endblock %}

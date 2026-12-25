@@ -15,6 +15,7 @@
       <a href="{{ url_for('me') }}">My profile</a>
       {% if is_guard %}<a href="{{ url_for('gate') }}">Gate</a>{% endif %}
       {% if is_admin %}
+        <a href="{{ url_for('vehicle_new') }}">Add</a>
         <a href="{{ url_for('inside_view') }}">Today</a>
         <a href="{{ url_for('log_view') }}">Log</a>
         <a href="{{ url_for('vehicles_list') }}">Vehicles</a>

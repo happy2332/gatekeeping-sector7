@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% block title %}Add user{% endblock %}
+{% block content %}
+<section class="card" style="max-width:520px;margin:1rem auto">
+  <h1 style="margin:0 0 .3rem">Add user</h1>
+  <p class="muted" style="margin:0 0 .8rem">Start with the mobile number. Each number is one user profile.</p>
+  <form method="get" class="grid">
+    <label class="field">
+      <span>Mobile number <span style="color:var(--out);font-weight:700">*</span></span>
+      <input name="phone" type="tel" inputmode="tel" value="{{ raw }}" placeholder="e.g. 98100 00512" required autofocus autocomplete="off">
+    </label>
+    <button class="btn">Continue</button>
+  </form>
+
+  {% if existing %}
+    <div class="flash flash--error" style="margin:1rem 0 0">
+      <strong>User already exists:</strong> {{ existing.owner_name }}, house {{ existing.number }}{% if existing.floor %} ({{ floor_labels[existing.floor] }} Floor){% endif %},
+      {{ existing.phone | phone }}.
+    </div>
+    <a class="btn" href="{{ url_for('admin_profile', phone=existing.phone[3:]) }}"
+       style="display:block;text-align:center;text-decoration:none;margin-top:.6rem">Edit this user</a>
+  {% endif %}
+</section>
+{% endblock %}

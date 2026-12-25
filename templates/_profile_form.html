@@ -1,0 +1,91 @@
+{# Shared profile form: resident's My profile and admin Add/Edit user.
+   Needs: form_action, phone, form, conflicts, cancel_url (optional). #}
+<style>
+  .req { color: var(--out); font-weight: 700; }
+  .pf-row { display:flex; justify-content:space-between; gap:1rem; padding:.6rem 0; border-bottom:1px solid var(--line); }
+  .pf-row:last-child { border-bottom:0; }
+  .pf-k { color: var(--muted, #6b7280); }
+  .pf-v { font-weight:600; text-align:right; }
+  .veh { display:flex; gap:.5rem; margin-bottom:.5rem; }
+  .veh input { flex:1; text-transform:uppercase; }
+  .veh input::placeholder { text-transform:none; }
+  .veh button { flex:0 0 auto; padding:.4rem .8rem; }
+</style>
+    {% if conflicts %}
+      <div class="flash flash--error" style="margin:.8rem 0 0">
+        {% for c in conflicts %}
+          <div style="margin:.2rem 0">
+            <strong>{{ c.plate }}</strong> is already registered to
+            <strong>{{ c.owner_name }}</strong>, house {{ c.number }}{% if c.floor %} ({{ floor_labels[c.floor] }} Floor){% endif %},
+            phone {{ c.phone | phone_masked }}.
+          </div>
+        {% endfor %}
+        <div style="margin-top:.3rem">Remove it with ✕, or contact the admin if it's yours.</div>
+      </div>
+    {% endif %}
+
+    <form method="post" action="{{ form_action }}" class="grid" style="margin-top:.8rem">
+      <label class="field">
+        <span>Name <span class="req">*</span></span>
+        <input name="owner_name" value="{{ form.owner_name }}" placeholder="e.g. Mukesh Gupta" required autocomplete="name">
+      </label>
+      <label class="field">
+        <span>Phone</span>
+        <input value="{{ phone | phone }}" disabled>
+      </label>
+      <label class="field">
+        <span>House number <span class="req">*</span></span>
+        <input name="number" type="number" inputmode="numeric" min="{{ house_number_min }}" max="{{ house_number_max }}"
+               value="{{ form.number }}" placeholder="e.g. 633" required>
+      </label>
+      <label class="field">
+        <span>Floor</span>
+        <select name="floor">
+          <option value="" {% if not form.floor %}selected{% endif %}>Pick a floor</option>
+          {% for key in all_floors %}<option value="{{ key }}" {% if key == form.floor %}selected{% endif %}>{{ floor_labels[key] }}</option>{% endfor %}
+        </select>
+      </label>
+
+      <div class="field">
+        <span>Vehicle number <span class="req">*</span></span>
+        <div id="vehicles">
+          {% for p in form.plates %}
+            <div class="veh">
+              <input name="plate" value="{{ p }}" placeholder="e.g. HR26FM8872" autocapitalize="characters" {% if loop.first %}required{% endif %}>
+              <button type="button" class="btn btn--out" data-remove title="Remove this vehicle">✕</button>
+            </div>
+          {% endfor %}
+        </div>
+        <button type="button" class="link" id="addVehicle" style="justify-self:start;margin-top:.1rem">+ Add vehicle</button>
+      </div>
+
+      <div class="row" style="margin-top:.4rem">
+        <button class="btn btn--in" style="flex:1">Save</button>
+        {% if cancel_url %}<a class="btn" href="{{ cancel_url }}" style="flex:0 0 auto;text-decoration:none;background:#e5e7eb;color:#111">Cancel</a>{% endif %}
+      </div>
+    </form>
+    <script>
+      (function () {
+        const box = document.getElementById('vehicles');
+        function sync() {  // the first box is required; hide ✕ when only one is left
+          const rows = box.querySelectorAll('.veh');
+          rows.forEach((r, i) => {
+            r.querySelector('input').required = i === 0;
+            r.querySelector('[data-remove]').style.display = rows.length > 1 ? '' : 'none';
+          });
+        }
+        box.addEventListener('click', e => {
+          if (!e.target.matches('[data-remove]')) return;
+          e.target.closest('.veh').remove();
+          sync();
+        });
+        document.getElementById('addVehicle').addEventListener('click', () => {
+          const row = box.querySelector('.veh').cloneNode(true);
+          row.querySelector('input').value = '';
+          box.appendChild(row);
+          sync();
+          row.querySelector('input').focus();
+        });
+        sync();
+      })();
+    </script>

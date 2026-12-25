@@ -591,12 +591,6 @@ def vehicles_list():
                            vehicles_total=vehicles_total, houses_total=houses_total)
 
 
-@app.route("/vehicles/new")
-@admin_required
-def vehicle_new():
-    return render_template("vehicle_new.html")
-
-
 @app.route("/houses/new", methods=["POST"])
 @admin_required
 def house_create():
@@ -1373,33 +1367,31 @@ def _profile_page(db, phone, edit, form=None, conflicts=None):
                            edit=edit or prof is None, form=form, conflicts=conflicts or [])
 
 
-@app.post("/me")
-@resident_required
-def me_save():
-    db, phone = get_db(), current_resident_phone()
-    prof = _profile(db, phone)
-    form = {"owner_name": request.form.get("owner_name", "").strip(),
+def _read_profile_form():
+    return {"owner_name": request.form.get("owner_name", "").strip(),
             "number": request.form.get("number", "").strip(),
             "floor": request.form.get("floor", "").strip(),
             "plates": [p for p in request.form.getlist("plate")] or [""]}
+
+
+def _save_profile(db, phone, form):
+    """Validate + save a profile (resident's own, or admin on their behalf).
+    Returns (problem, conflicts); both empty on success."""
+    prof = _profile(db, phone)
     number = validate_house_number(form["number"])
     floor = validate_floor(form["floor"]) if form["floor"] else None
     plates = _clean_plates(form["plates"])
-    problem = None
     if not form["owner_name"]:
-        problem = "Please enter your name"
-    elif number is None:
-        problem = f"House number must be between {HOUSE_NUMBER_MIN} and {HOUSE_NUMBER_MAX}"
-    elif form["floor"] and floor is None:
-        problem = "Please pick a floor from the list"
-    elif not plates:
-        problem = "Please enter at least one vehicle number"
-    if problem:
-        flash(problem, "error")
-        return _profile_page(db, phone, True, form)
+        return "Please enter the name", []
+    if number is None:
+        return f"House number must be between {HOUSE_NUMBER_MIN} and {HOUSE_NUMBER_MAX}", []
+    if form["floor"] and floor is None:
+        return "Please pick a floor from the list", []
+    if not plates:
+        return "Please enter at least one vehicle number", []
     conflicts = [r for r in (_plate_owner(db, p, prof["id"] if prof else None) for p in plates) if r]
     if conflicts:
-        return _profile_page(db, phone, True, form, conflicts)
+        return None, conflicts
     if prof:
         hid = prof["id"]
         db.execute("UPDATE houses SET owner_name = ?, number = ?, floor = ? WHERE id = ?",
@@ -1417,8 +1409,66 @@ def me_save():
         if p not in have:
             db.execute("INSERT INTO vehicles (house_id, plate) VALUES (?, ?)", (hid, p))
     db.commit()
+    return None, []
+
+
+@app.post("/me")
+@resident_required
+def me_save():
+    db, phone = get_db(), current_resident_phone()
+    form = _read_profile_form()
+    problem, conflicts = _save_profile(db, phone, form)
+    if problem or conflicts:
+        if problem:
+            flash(problem, "error")
+        return _profile_page(db, phone, True, form, conflicts)
     flash("Profile saved", "ok")
     return redirect(url_for("me"))
+
+
+# ---- Admin: add / edit a user (profile) by phone number --------------------
+@app.route("/vehicles/new")
+@admin_required
+def vehicle_new():
+    """Step 1 of Add: type the phone number. Existing user -> offer Edit;
+    new number -> straight to the (empty) profile form."""
+    raw = request.args.get("phone", "").strip()
+    existing = None
+    if raw:
+        phone = normalize_phone(raw)
+        if not phone:
+            flash(PHONE_ERROR, "error")
+        else:
+            existing = _profile(get_db(), phone)
+            if not existing:
+                return redirect(url_for("admin_profile", phone=phone[3:]))
+    return render_template("admin_add.html", raw=raw, existing=existing)
+
+
+@app.route("/admin/profiles/<phone>", methods=["GET", "POST"])
+@admin_required
+def admin_profile(phone):
+    phone = normalize_phone(phone)
+    if not phone:
+        flash(PHONE_ERROR, "error")
+        return redirect(url_for("vehicle_new"))
+    db = get_db()
+    prof = _profile(db, phone)
+    conflicts = []
+    if request.method == "POST":
+        form = _read_profile_form()
+        problem, conflicts = _save_profile(db, phone, form)
+        if not problem and not conflicts:
+            flash(f"Saved {form['owner_name']} ({filter_phone(phone)})", "ok")
+            return redirect(url_for("vehicles_list", q=normalise_plate(_clean_plates(form["plates"])[0])))
+        if problem:
+            flash(problem, "error")
+    else:
+        plates = [r["plate"] for r in db.execute(
+            "SELECT plate FROM vehicles WHERE house_id = ? ORDER BY id", (prof["id"],))] if prof else []
+        form = {"owner_name": prof["owner_name"] if prof else "", "number": prof["number"] if prof else "",
+                "floor": (prof["floor"] or "") if prof else "", "plates": plates or [""]}
+    return render_template("admin_profile.html", phone=phone, prof=prof, form=form, conflicts=conflicts)
 
 
 def _hook_authorised():

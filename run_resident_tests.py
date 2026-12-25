@@ -308,7 +308,7 @@ check("save: removing a vehicle from the list deletes it", "DL3CAB4821" not in b
 _, body, _, _ = admin.get("/vehicles")
 check("staff list reflects resident edits", "DL3CAB4821" not in body and "DL1CAB0001" in body)
 _, body, _, _ = save(alice, name="", number="512", plates=["DL1CAB0001"])
-check("name is required", "Please enter your name" in body)
+check("name is required", "Please enter the name" in body)
 _, body, _, _ = save(alice, name="R", number="5", plates=["DL1CAB0001"])
 check("house number must be valid", "House number must be between" in body)
 _, body, _, _ = save(alice, name="R", number="512", floor="tenth", plates=["DL1CAB0001"])
@@ -442,6 +442,35 @@ panel = body.split("Recent phone activity")[1].split("</section>")[0]
 check("admin shows recent phone activity", "number fetched" in panel and "code sent" in panel and "bad token" in panel)
 check("admin log never shows codes", not re.search(r"\b\d{6}\b", panel))
 check("no approval queue any more", "Review &amp; approve" not in body and "/admin/pin-requests/" not in body)
+
+section("ADMIN ADD USER")
+_, body, _, _ = admin.get("/vehicles/new")
+check("Add starts with the mobile number", 'name="phone"' in body and "Add user" in body and 'name="owner_name"' not in body)
+_, body, _, url = admin.get("/vehicles/new?phone=" + urllib.parse.quote("+91 98100 00513"))
+check("existing number → 'User already exists' + Edit", "User already exists" in body and "Sunita Das" in body
+      and "/admin/profiles/9810000513" in body, url)
+_, body, _, url = admin.get("/vehicles/new?phone=12345")
+check("invalid number refused", "valid 10-digit mobile" in body)
+st, _, loc, _ = admin.get("/vehicles/new?phone=9810000540", follow=False)
+check("new number → straight to the profile form", st in (301, 302) and "/admin/profiles/9810000540" in loc, loc)
+_, body, _, _ = admin.get("/admin/profiles/9810000540")
+check("new-user form = resident form (red stars, + Add vehicle, phone fixed)",
+      body.count('class="req"') == 3 and "+ Add vehicle" in body and "+91 98100 00540" in body and 'name="phone"' not in body)
+_, body, _, _ = admin.post("/admin/profiles/9810000540", {"owner_name": "Neha Rao", "number": "540", "floor": "",
+                                                         "plate": ["hr 26 nr 0540"]})
+check("admin saves new user", "Saved Neha Rao" in body and "HR26NR0540" in body)
+_, body, _, _ = admin.get("/admin/profiles/9810000540")
+check("edit shows saved values", 'value="Neha Rao"' in body and 'value="HR26NR0540"' in body)
+_, body, _, _ = admin.post("/admin/profiles/9810000540", {"owner_name": "Neha Rao", "number": "540",
+                                                         "plate": ["HR26NR0540", "HR26FM7305"]})
+check("admin edit also refuses a vehicle registered to someone else", "is already registered to" in body and "Sunita Das" in body)
+for path in ("/vehicles/new", "/admin/profiles/9810000540"):
+    st, _, loc, _ = Client().get(path, follow=False)
+    check(f"anon can't open {path}", st in (301, 302) and "/login" in loc)
+    st, _, loc, _ = alice.get(path, follow=False)
+    check(f"resident can't open {path}", st in (301, 302) and "/login" in loc)
+st, _, loc, _ = alice.post("/admin/profiles/9810000540", {"owner_name": "HACK", "number": "540", "plate": ["X1"]}, follow=False)
+check("resident can't save someone else's profile", st in (301, 302) and "/login" in loc)
 
 section("OPEN REDIRECT")
 st, _, loc, _ = Client().post("/login?next=//evil.example/x", {"password": ADMIN_PASSWORD}, follow=False)
