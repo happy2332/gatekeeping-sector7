@@ -858,6 +858,7 @@ def api_vehicle_search():
             "owner_name": r["owner_name"],
             "kind": r["kind"],
             "currently_inside": bool(last and last["direction"] == "in"),
+            "never_logged": last is None,   # status unknown: allow either button
         })
     return jsonify(out)
 
@@ -964,7 +965,9 @@ def api_log():
         "SELECT direction FROM movements WHERE plate = ? ORDER BY id DESC LIMIT 1",
         (plate,),
     ).fetchone()
-    last_dir = last["direction"] if last else "out"
+    # No entries yet = status unknown (e.g. right after importing the register):
+    # the guard may record either direction first.
+    last_dir = last["direction"] if last else None
     if direction == "in" and last_dir == "in":
         return jsonify({"error": f"{plate} is already inside"}), 409
     if direction == "out" and last_dir == "out":

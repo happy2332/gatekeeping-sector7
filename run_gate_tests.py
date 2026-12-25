@@ -295,10 +295,16 @@ check("logging OUT twice in a row → 409", status == 409)
 check("409 body mentions 'not inside'",
       status == 409 and "not inside" in body.lower())
 
-# Fresh plate going OUT directly is also rejected (it's not inside)
+# A plate with no entries yet may go OUT first (car was already inside at import)
+_, body, _ = get("/api/vehicles/search?q=4321")
+d = [x for x in json.loads(body) if x["plate"] == "DL12CK4321"]
+check("never-logged vehicle flagged for the gate (both buttons)", d and d[0]["never_logged"] is True, body[:200])
 status, body, _ = post("/api/log",
     json_body={"plate": "AI0002", "direction": "out", "kind": "visitor", "house_id": a101})
-check("OUT for never-seen plate → 409", status == 409)
+check("OUT for never-seen plate allowed", status == 200, body)
+status, body, _ = post("/api/log",
+    json_body={"plate": "AI0002", "direction": "out", "kind": "visitor", "house_id": a101})
+check("…but a second OUT → 409", status == 409)
 
 # Search shows currently_inside flag, used by client to disable buttons
 post("/api/log", json_body={"plate": "DL3CAB1234", "direction": "in", "kind": "resident", "house_id": a101})

@@ -20,10 +20,12 @@
       <h2 style="margin:0 0 .4rem">
         {{ found.plate }}
         <span class="badge badge--{{ found.kind }}" style="font-size:.7rem;vertical-align:middle">{{ found.kind }}</span>
+        {% if found.last_direction %}
         <span class="badge {{ 'badge--in' if inside else 'badge--out' }}"
               style="font-size:.75rem;vertical-align:middle">
           {{ 'INSIDE' if inside else 'OUTSIDE' }}
         </span>
+        {% endif %}
       </h2>
       <dl class="house-info">
         <dt>{{ 'Visiting' if found.kind == 'visitor' else 'House' }}</dt>
@@ -61,9 +63,11 @@
             <a href="{{ url_for('index') }}?q={{ r.plate }}" style="text-decoration:none;color:inherit;display:block">
               <strong>{{ r.plate }}</strong>
               <span class="badge badge--{{ r.kind }}" style="font-size:.7rem">{{ r.kind }}</span>
+              {% if r.last_direction %}
               <span class="badge {{ 'badge--in' if inside else 'badge--out' }}" style="font-size:.7rem">
                 {{ 'INSIDE' if inside else 'OUTSIDE' }}
               </span>
+              {% endif %}
               <div class="muted" style="font-size:.85rem;margin-top:.15rem">
                 {% if r.house_number %}
                   {{ r.house_number }}{% if r.house_floor %} · {{ floor_labels.get(r.house_floor, r.house_floor) }} Floor{% endif %}

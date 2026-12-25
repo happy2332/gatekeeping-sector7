@@ -120,12 +120,12 @@
           <div>
             <strong>${esc(d.plate)}</strong>
             ${kindBadge}
-            <span class="badge">${d.currently_inside ? 'INSIDE' : 'outside'}</span>
+            <span class="badge">${d.never_logged ? 'no entries yet' : (d.currently_inside ? 'INSIDE' : 'outside')}</span>
             <div class="muted" style="font-size:.85rem">${houseText}</div>
           </div>
           <div class="row">
             <button class="btn btn--in"  data-action="log" data-plate="${esc(d.plate)}" data-house-id="${esc(d.house_id || '')}" data-kind="${esc(d.kind)}" data-direction="in"  ${d.currently_inside ? 'disabled' : ''}>Check in</button>
-            <button class="btn btn--out" data-action="log" data-plate="${esc(d.plate)}" data-house-id="${esc(d.house_id || '')}" data-kind="${esc(d.kind)}" data-direction="out" ${d.currently_inside ? '' : 'disabled'}>Check out</button>
+            <button class="btn btn--out" data-action="log" data-plate="${esc(d.plate)}" data-house-id="${esc(d.house_id || '')}" data-kind="${esc(d.kind)}" data-direction="out" ${d.currently_inside || d.never_logged ? '' : 'disabled'}>Check out</button>
           </div>
         </div>
       </li>
