@@ -89,6 +89,13 @@
   const visitorForm = document.getElementById('visitorForm');
   const FLOOR_LABELS = {{ floor_labels | tojson }};
   function floorLabel(f) { return f ? (FLOOR_LABELS[f] || f) + ' Floor' : ''; }
+  // Escape anything from the API before it goes into innerHTML — owner names
+  // are typed in by residents on the public Add page.
+  function esc(v) {
+    return String(v ?? '').replace(/[&<>"']/g, c => ({
+      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+    }[c]));
+  }
   let timer = null;
 
   search.addEventListener('input', () => {
@@ -111,22 +118,22 @@
       return;
     }
     suggest.innerHTML = data.map(d => {
-      const kindBadge = d.kind === 'resident' ? '' : `<span class="badge badge--${d.kind}">${d.kind}</span>`;
+      const kindBadge = d.kind === 'resident' ? '' : `<span class="badge badge--${esc(d.kind)}">${esc(d.kind)}</span>`;
       const houseText = d.house_number
-        ? `${d.house_number}${d.floor ? ' · ' + floorLabel(d.floor) : ''}${d.owner_name ? ' · ' + d.owner_name : ''}`
+        ? esc(`${d.house_number}${d.floor ? ' · ' + floorLabel(d.floor) : ''}${d.owner_name ? ' · ' + d.owner_name : ''}`)
         : '<em>no house</em>';
       return `
-      <li data-plate="${d.plate}" data-house-id="${d.house_id || ''}" data-kind="${d.kind}">
+      <li data-plate="${esc(d.plate)}" data-house-id="${esc(d.house_id || '')}" data-kind="${esc(d.kind)}">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:.5rem;flex-wrap:wrap">
           <div>
-            <strong>${d.plate}</strong>
+            <strong>${esc(d.plate)}</strong>
             ${kindBadge}
             <span class="badge">${d.currently_inside ? 'INSIDE' : 'outside'}</span>
             <div class="muted" style="font-size:.85rem">${houseText}</div>
           </div>
           <div class="row">
-            <button class="btn btn--in"  data-action="log" data-plate="${d.plate}" data-house-id="${d.house_id || ''}" data-kind="${d.kind}" data-direction="in"  ${d.currently_inside ? 'disabled' : ''}>Check in</button>
-            <button class="btn btn--out" data-action="log" data-plate="${d.plate}" data-house-id="${d.house_id || ''}" data-kind="${d.kind}" data-direction="out" ${d.currently_inside ? '' : 'disabled'}>Check out</button>
+            <button class="btn btn--in"  data-action="log" data-plate="${esc(d.plate)}" data-house-id="${esc(d.house_id || '')}" data-kind="${esc(d.kind)}" data-direction="in"  ${d.currently_inside ? 'disabled' : ''}>Check in</button>
+            <button class="btn btn--out" data-action="log" data-plate="${esc(d.plate)}" data-house-id="${esc(d.house_id || '')}" data-kind="${esc(d.kind)}" data-direction="out" ${d.currently_inside ? '' : 'disabled'}>Check out</button>
           </div>
         </div>
       </li>
@@ -195,8 +202,8 @@
   function visitorSetExisting(match) {
     visitorBanner.hidden = false;
     const fl = FLOOR_LABELS[match.floor] || match.floor || '';
-    visitorBanner.innerHTML = `Visiting <strong>house ${match.number} (${fl} Floor)</strong>` +
-      (match.owner_name ? ` &mdash; ${match.owner_name}` : '') + '.';
+    visitorBanner.innerHTML = `Visiting <strong>house ${esc(match.number)} (${esc(fl)} Floor)</strong>` +
+      (match.owner_name ? ` &mdash; ${esc(match.owner_name)}` : '') + '.';
     visitorNewWrap.style.display = 'none';
     visitorOwnerEl.required = false;
     visitorOwnerEl.value = match.owner_name || '';
@@ -314,10 +321,10 @@
       recentTable.style.display = '';
       recentBody.innerHTML = data.map(m => `
         <tr>
-          <td data-label="Vehicle"><strong>${m.plate}</strong></td>
-          <td data-label="Status"><span class="badge badge--${m.direction}">${m.direction === 'in' ? 'IN' : 'OUT'}</span></td>
-          <td data-label="House">${m.host}</td>
-          <td data-label="Time" class="muted">${m.time}</td>
+          <td data-label="Vehicle"><strong>${esc(m.plate)}</strong></td>
+          <td data-label="Status"><span class="badge badge--${esc(m.direction)}">${m.direction === 'in' ? 'IN' : 'OUT'}</span></td>
+          <td data-label="House">${esc(m.host)}</td>
+          <td data-label="Time" class="muted">${esc(m.time)}</td>
         </tr>
       `).join('');
     } catch (e) { /* silent */ }
