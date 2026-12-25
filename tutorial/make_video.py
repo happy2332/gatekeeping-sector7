@@ -533,7 +533,7 @@ def stitch(board, name, audio):
             cmd += ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"]
             af = ["-map", "0:v", "-map", "1:a"]
         out_piece = work / m["piece"]
-        subprocess.run(cmd + ["-vf", vf, *af, "-t", f"{need:.3f}", *_enc_v(),
+        subprocess.run(cmd + ["-vf", vf + ",setpts=PTS-STARTPTS", *af, "-t", f"{need:.3f}", *_enc_v(),
                               "-c:a", "aac", "-b:a", "160k", "-ac", "2", "-ar", "48000", str(out_piece)], check=True)
         pieces.append(out_piece)
         offsets.append((k, t))
@@ -545,7 +545,9 @@ def stitch(board, name, audio):
     out = OUT / f"{name}.mp4"
     subprocess.run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-f", "concat", "-safe", "0",
                     "-i", str(lst), "-i", str(srt), "-map", "0:v", "-map", "0:a", "-map", "1:s",
-                    "-c:v", "copy", "-c:a", "copy", "-c:s", "mov_text", "-metadata:s:s:0", "language=hin",
+                    # Re-encode on the join: copying keeps per-piece timestamp offsets, and the
+                    # video then starts a few ms in, so players and thumbnails show black.
+                    *_enc_v(), "-c:a", "aac", "-b:a", "160k", "-c:s", "mov_text", "-metadata:s:s:0", "language=hin",
                     "-movflags", "+faststart", str(out)], check=True)
     shutil.rmtree(work, ignore_errors=True)
     return out
