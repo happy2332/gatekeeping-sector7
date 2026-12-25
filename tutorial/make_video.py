@@ -481,8 +481,17 @@ def main():
 
     print(f"[1/4] TTS ({args.voice}/{args.engine})")
     audio = []
+    # audio_dir: use pre-recorded clips (NN.mp3 = Nth spoken step) instead of Polly.
+    audio_dir = (HERE / board["audio_dir"]) if board.get("audio_dir") else None
+    spoken = 0
     for step in board["steps"]:
-        if args.dry:
+        if audio_dir and step.get("say"):
+            spoken += 1
+            clip = audio_dir / f"{spoken:02d}.mp3"
+            if not clip.exists():
+                sys.exit(f"missing voice clip {clip}")
+            audio.append((clip, 2.5 if args.dry else probe_duration(clip)))
+        elif args.dry:
             audio.append((None, 2.5) if step.get("say") else None)
         else:
             audio.append(tts(step["say"], args.voice, args.engine, args.profile) if step.get("say") else None)

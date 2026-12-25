@@ -4,3 +4,5 @@ out/
 __pycache__/
 # Narration scripts name real residents/houses; kept out of the public repo
 narration/
+# Recorded voiceover clips (e.g. ElevenLabs), one per step: audio/<video>/NN.mp3
+audio/
