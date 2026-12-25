@@ -8,3 +8,4 @@ gatekeeping.db-journal
 .gitignore
 render.yaml
 run_*tests.py
+tutorial/

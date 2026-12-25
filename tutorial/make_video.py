@@ -1,0 +1,448 @@
+#!/usr/bin/env python3
+"""Generate a narrated (Hindi) screen-recorded tutorial for Gatekeeper.
+
+Pipeline:  storyboard.yaml → Polly TTS per step → Playwright recording
+           (local demo server, paced by narration length) → ffmpeg mux.
+
+Usage (from tutorial/):
+    .venv/bin/python make_video.py storyboards/guard.yaml
+    .venv/bin/python make_video.py storyboards/guard.yaml --voice Kajal --engine neural
+
+Outputs land in tutorial/out/<name>.mp4 (+ .srt). Always runs against a
+throwaway local server on 127.0.0.1 with a temp SQLite DB — never prod.
+"""
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import socket
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+from pathlib import Path
+
+import yaml
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parent
+CACHE = HERE / "cache" / "tts"
+OUT = HERE / "out"
+
+# --------------------------------------------------------------------------
+# Visual overlay injected into every page: a fake cursor + click ripple +
+# element highlight. Playwright recordings don't show a pointer otherwise.
+# --------------------------------------------------------------------------
+OVERLAY_JS = r"""
+(() => {
+  if (window.__gkOverlay) return; window.__gkOverlay = true;
+  const css = `
+    #__gk_cursor{position:fixed;left:0;top:0;width:22px;height:22px;margin:-11px 0 0 -11px;
+      border-radius:50%;background:rgba(239,68,68,.55);border:2px solid #fff;
+      box-shadow:0 1px 6px rgba(0,0,0,.35);z-index:2147483647;pointer-events:none;
+      transition:transform .12s}
+    #__gk_cursor.down{transform:scale(.7)}
+    .__gk_ripple{position:fixed;width:16px;height:16px;margin:-8px 0 0 -8px;border-radius:50%;
+      border:3px solid rgba(239,68,68,.85);z-index:2147483646;pointer-events:none;
+      animation:__gkr .6s ease-out forwards}
+    @keyframes __gkr{to{transform:scale(4.5);opacity:0}}
+    .__gk_hl{outline:3px solid #f59e0b !important;outline-offset:3px !important;
+      border-radius:6px;animation:__gkp 1s ease-in-out infinite}
+    @keyframes __gkp{50%{outline-color:rgba(245,158,11,.35)}}`;
+  const add = () => {
+    const s = document.createElement('style'); s.textContent = css; document.head.appendChild(s);
+    const c = document.createElement('div'); c.id = '__gk_cursor';
+    c.style.left = (window.__gkX ?? innerWidth/2) + 'px';
+    c.style.top  = (window.__gkY ?? innerHeight*0.6) + 'px';
+    document.body.appendChild(c);
+  };
+  if (document.body) add(); else document.addEventListener('DOMContentLoaded', add);
+  window.addEventListener('mousemove', e => {
+    const c = document.getElementById('__gk_cursor'); if (!c) return;
+    c.style.left = e.clientX + 'px'; c.style.top = e.clientY + 'px';
+  }, true);
+  window.__gkRipple = (x, y) => {
+    const r = document.createElement('div'); r.className = '__gk_ripple';
+    r.style.left = x + 'px'; r.style.top = y + 'px'; document.body.appendChild(r);
+    setTimeout(() => r.remove(), 700);
+    const c = document.getElementById('__gk_cursor');
+    if (c) { c.classList.add('down'); setTimeout(() => c.classList.remove('down'), 150); }
+  };
+  window.__gkHighlight = (sel, ms) => {
+    const el = document.querySelector(sel); if (!el) return false;
+    el.classList.add('__gk_hl'); setTimeout(() => el.classList.remove('__gk_hl'), ms);
+    return true;
+  };
+})();
+"""
+
+
+# --------------------------------------------------------------------------
+# TTS (Amazon Polly), cached by (voice, engine, text)
+# --------------------------------------------------------------------------
+def tts(text, voice, engine, profile):
+    CACHE.mkdir(parents=True, exist_ok=True)
+    key = hashlib.sha1(f"{voice}|{engine}|{text}".encode()).hexdigest()[:16]
+    path = CACHE / f"{key}.mp3"
+    if not path.exists():
+        import boto3
+        session = boto3.Session(profile_name=profile) if profile else boto3.Session()
+        polly = session.client("polly", region_name="us-east-1")
+        resp = polly.synthesize_speech(
+            Text=text, VoiceId=voice, Engine=engine,
+            LanguageCode="hi-IN", OutputFormat="mp3", SampleRate="24000",
+        )
+        path.write_bytes(resp["AudioStream"].read())
+    return path, probe_duration(path)
+
+
+def probe_duration(path):
+    out = subprocess.run(
+        ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(path)],
+        capture_output=True, text=True, check=True,
+    ).stdout.strip()
+    return float(out)
+
+
+# --------------------------------------------------------------------------
+# Throwaway demo server + seed data (local only)
+# --------------------------------------------------------------------------
+def free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def start_server(db_path, port, log_path):
+    env = dict(os.environ, GK_DB=str(db_path), ADMIN_PASSWORD="admin",
+               GUARD_PASSWORD="guard", GK_SECRET="tutorial-demo-secret", TZ="Asia/Kolkata")
+    gunicorn = REPO / ".venv" / "bin" / "gunicorn"
+    proc = subprocess.Popen(
+        [str(gunicorn), "--workers", "1", "--threads", "4",
+         "--bind", f"127.0.0.1:{port}", "app:app"],
+        cwd=REPO, env=env, stdout=open(log_path, "w"), stderr=subprocess.STDOUT,
+    )
+    base = f"http://127.0.0.1:{port}"
+    for _ in range(60):
+        try:
+            urllib.request.urlopen(base + "/login", timeout=1)
+            return proc, base
+        except Exception:
+            if proc.poll() is not None:
+                sys.exit(f"demo server died — see {log_path}")
+            time.sleep(0.25)
+    proc.kill()
+    sys.exit(f"demo server didn't come up — see {log_path}")
+
+
+def seed(db_path, fixtures):
+    """Random demo data from seed_demo.build_dataset() + storyboard fixtures.
+    Written straight into the local SQLite file — seed_demo.main() is never
+    called because its default path writes to prod over flyctl."""
+    sys.path.insert(0, str(REPO))
+    import seed_demo  # noqa: E402  (module import only runs random.seed(42))
+    houses, house_plates, movements = seed_demo.build_dataset()
+
+    c = sqlite3.connect(db_path)
+    c.row_factory = sqlite3.Row
+    house_ids, plate_to_vid, plate_to_hid = {}, {}, {}
+    for i, (num, fl, owner, phone) in enumerate(houses):
+        cur = c.execute("INSERT INTO houses (number, owner_name, phone, floor) VALUES (?,?,?,?)",
+                        (num, owner, phone, fl))
+        house_ids[i] = cur.lastrowid
+        for p in house_plates[i]:
+            vid = c.execute("INSERT INTO vehicles (house_id, plate) VALUES (?,?)",
+                            (cur.lastrowid, p)).lastrowid
+            plate_to_vid[p], plate_to_hid[p] = vid, cur.lastrowid
+    first_hid_by_num = {}
+    for i, (num, *_rest) in enumerate(houses):
+        first_hid_by_num.setdefault(num, house_ids[i])
+    for plate, kind, direction, num, ts in movements:
+        c.execute("INSERT INTO movements (house_id, vehicle_id, plate, kind, direction, ts) "
+                  "VALUES (?,?,?,?,?,?)",
+                  (plate_to_hid.get(plate, first_hid_by_num.get(num)), plate_to_vid.get(plate),
+                   plate, kind, direction, seed_demo.fmt_ts(ts)))
+
+    # Fixtures: fixed houses/plates the narration refers to. Remove anything in
+    # the random data that would collide (same unit, or same last-4 digits) so
+    # on-camera searches return exactly one result.
+    reserved_last4 = set(fixtures.get("reserved_last4", []))
+    for h in fixtures.get("houses", []):
+        reserved_last4.update(p[-4:] for p in h["plates"])
+    for last4 in reserved_last4:
+        c.execute("DELETE FROM movements WHERE plate LIKE ?", (f"%{last4}",))
+        c.execute("DELETE FROM vehicles WHERE plate LIKE ?", (f"%{last4}",))
+    for h in fixtures.get("houses", []):
+        old = c.execute("SELECT id FROM houses WHERE number=? AND floor=?",
+                        (h["number"], h["floor"])).fetchone()
+        if old:
+            c.execute("DELETE FROM movements WHERE house_id=?", (old["id"],))
+            c.execute("DELETE FROM vehicles WHERE house_id=?", (old["id"],))
+            c.execute("DELETE FROM houses WHERE id=?", (old["id"],))
+        hid = c.execute("INSERT INTO houses (number, owner_name, phone, floor) VALUES (?,?,?,?)",
+                        (h["number"], h["owner"], h["phone"], h["floor"])).lastrowid
+        for p in h["plates"]:
+            c.execute("INSERT INTO vehicles (house_id, plate) VALUES (?,?)", (hid, p))
+    c.commit()
+    c.close()
+
+
+# --------------------------------------------------------------------------
+# Recording
+# --------------------------------------------------------------------------
+class Director:
+    def __init__(self, page, base):
+        self.page, self.base = page, base
+        w, h = page.evaluate("[innerWidth, innerHeight]")
+        self.x, self.y = w / 2, h * 0.6
+
+    def _sync_cursor(self):
+        self.page.evaluate(f"window.__gkX={self.x}; window.__gkY={self.y}")
+
+    def move_to(self, locator):
+        # Live-refreshing tables (Recent activity) can replace the element
+        # mid-action; locators re-resolve on each call, so just retry.
+        for attempt in range(10):
+            try:
+                locator.scroll_into_view_if_needed(timeout=2000)
+                box = locator.bounding_box(timeout=2000)
+                if box:
+                    break
+            except Exception:
+                if attempt == 9:
+                    raise
+            time.sleep(0.2)
+        tx, ty = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+        steps = 18
+        for i in range(1, steps + 1):
+            f = i / steps
+            f = f * f * (3 - 2 * f)  # smoothstep easing
+            self.page.mouse.move(self.x + (tx - self.x) * f, self.y + (ty - self.y) * f)
+            time.sleep(0.025)
+        self.x, self.y = tx, ty
+        self._sync_cursor()
+
+    def tap(self, locator):
+        self.move_to(locator)
+        time.sleep(0.15)
+        self.page.evaluate(f"window.__gkRipple({self.x},{self.y})")
+        self.page.mouse.click(self.x, self.y)
+
+    def _loc(self, sel):
+        loc = self.page.locator(sel).first
+        loc.wait_for(state="visible", timeout=8000)
+        return loc
+
+    def run(self, action):
+        (kind, arg), = action.items()
+        p = self.page
+        if kind == "goto":
+            p.goto(self.base + arg)
+            p.wait_for_load_state("networkidle")
+        elif kind == "wait":
+            time.sleep(float(arg))
+        elif kind == "click":
+            loc = self._loc(arg)
+            for _ in range(40):  # buttons may render disabled until async state settles
+                if loc.is_enabled():
+                    break
+                time.sleep(0.1)
+            url_before = p.url
+            self.tap(loc)
+            time.sleep(0.3)
+            if p.url != url_before:
+                p.wait_for_load_state("networkidle")
+                p.mouse.move(self.x, self.y)  # re-place the overlay cursor on the new page
+            else:
+                try:
+                    p.wait_for_load_state("networkidle", timeout=3000)
+                except Exception:
+                    pass
+        elif kind == "type":
+            sel, text = arg
+            loc = self._loc(sel)
+            self.tap(loc)
+            loc.fill("")
+            p.keyboard.type(str(text), delay=140)
+            time.sleep(0.5)  # let live search / lookup respond
+        elif kind == "select":
+            sel, value = arg
+            loc = self._loc(sel)
+            self.move_to(loc)
+            p.evaluate(f"window.__gkRipple({self.x},{self.y})")
+            time.sleep(0.2)
+            loc.select_option(value)
+            time.sleep(0.5)
+        elif kind == "highlight":
+            loc = self._loc(arg)
+            self.move_to(loc)
+            p.evaluate("([s, ms]) => window.__gkHighlight(s, ms)", [arg, 3500])
+        elif kind == "scroll":
+            if arg == "top":
+                p.evaluate("window.scrollTo({top: 0, behavior: 'smooth'})")
+            else:
+                p.evaluate("s => document.querySelector(s)?.scrollIntoView({behavior:'smooth', block:'center'})", arg)
+            time.sleep(0.9)
+        else:
+            raise ValueError(f"unknown action {kind!r}")
+
+
+def record(board, audio, base, raw_dir, headed):
+    from playwright.sync_api import sync_playwright
+
+    vp = board.get("viewport", {"width": 390, "height": 844})
+    scale = 2
+    timeline = []  # (step_index, offset_seconds)
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(headless=not headed)
+        # Render the phone layout at 2x natively: the window is 2x the phone
+        # size and the page's viewport meta is rewritten to the phone width,
+        # so Chromium lays out at 390 CSS px and paints at 780 device px.
+        # (device_scale_factor alone doesn't help — Playwright's recorder
+        # captures CSS-pixel frames and pads them into record_video_size.)
+        size = {"width": vp["width"] * scale, "height": vp["height"] * scale}
+        ctx = browser.new_context(
+            viewport=size, is_mobile=True, device_scale_factor=1,
+            locale="en-IN", timezone_id="Asia/Kolkata",
+            record_video_dir=str(raw_dir), record_video_size=size,
+        )
+
+        def force_phone_viewport(route):
+            resp = route.fetch()
+            body = resp.text()
+            if "text/html" in resp.headers.get("content-type", ""):
+                body = re.sub(r'(<meta name="viewport" content=")[^"]*"',
+                              rf'\g<1>width={vp["width"]}"', body)
+            route.fulfill(response=resp, body=body)
+
+        ctx.route(lambda url: "/static/" not in url, force_phone_viewport)
+        ctx.add_init_script(OVERLAY_JS)
+        page = ctx.new_page()
+        t0 = time.monotonic()
+        page.goto(base + board.get("start_url", "/"))
+        page.wait_for_load_state("networkidle")
+        time.sleep(0.4)
+        trim = time.monotonic() - t0  # cut the blank pre-load frames
+
+        d = Director(page, base)
+        for i, step in enumerate(board["steps"]):
+            dur = audio[i][1] if audio[i] else 0.0
+            timing = step.get("timing", "during")
+            start = time.monotonic()
+            if timing == "after":
+                timeline.append((i, start - t0 - trim))
+                time.sleep(dur)
+                for a in step.get("do", []):
+                    d.run(a)
+            else:
+                timeline.append((i, start - t0 - trim))
+                for a in step.get("do", []):
+                    d.run(a)
+                remaining = dur - (time.monotonic() - start)
+                if remaining > 0:
+                    time.sleep(remaining)
+            time.sleep(float(step.get("pause", 0.6)))
+            print(f"  step {i + 1:2d}/{len(board['steps'])} @ {timeline[-1][1]:6.2f}s "
+                  f"(narration {dur:.1f}s)")
+        time.sleep(1.0)
+        video = page.video
+        ctx.close()
+        browser.close()
+        return Path(video.path()), trim, timeline
+
+
+# --------------------------------------------------------------------------
+# Mux
+# --------------------------------------------------------------------------
+def srt_time(t):
+    ms = int(round(t * 1000))
+    h, ms = divmod(ms, 3600_000)
+    m, ms = divmod(ms, 60_000)
+    s, ms = divmod(ms, 1000)
+    return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
+
+
+def write_srt(board, audio, timeline, path):
+    lines, n = [], 0
+    for i, off in timeline:
+        if not audio[i]:
+            continue
+        n += 1
+        lines += [str(n), f"{srt_time(off)} --> {srt_time(off + audio[i][1])}",
+                  board["steps"][i]["say"], ""]
+    path.write_text("\n".join(lines), encoding="utf-8")
+
+
+def mux(raw_video, trim, audio, timeline, srt, out_path):
+    cmd = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+           "-ss", f"{trim:.3f}", "-i", str(raw_video)]
+    filters, labels, n_in = [], [], 1
+    for i, off in timeline:
+        if not audio[i]:
+            continue
+        cmd += ["-i", str(audio[i][0])]
+        ms = max(0, int(off * 1000))
+        filters.append(f"[{n_in}:a]adelay={ms}:all=1[a{n_in}]")
+        labels.append(f"[a{n_in}]")
+        n_in += 1
+    filters.append(f"{''.join(labels)}amix=inputs={len(labels)}:normalize=0:duration=longest[aout]")
+    cmd += ["-i", str(srt)]
+    cmd += ["-filter_complex", ";".join(filters),
+            "-map", "0:v", "-map", "[aout]", "-map", f"{n_in}:s",
+            "-c:v", "libx264", "-preset", "slow", "-crf", "20", "-pix_fmt", "yuv420p", "-r", "30",
+            "-c:a", "aac", "-b:a", "160k",
+            "-c:s", "mov_text", "-metadata:s:s:0", "language=hin",
+            "-movflags", "+faststart", str(out_path)]
+    subprocess.run(cmd, check=True)
+
+
+# --------------------------------------------------------------------------
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("storyboard")
+    ap.add_argument("--voice", default="Kajal")
+    ap.add_argument("--engine", default="generative", choices=["generative", "neural", "standard"])
+    ap.add_argument("--profile", default=None, help="AWS profile for Polly (default chain if unset)")
+    ap.add_argument("--headed", action="store_true", help="show the browser while recording")
+    args = ap.parse_args()
+
+    board = yaml.safe_load(Path(args.storyboard).read_text(encoding="utf-8"))
+    name = board.get("output") or Path(args.storyboard).stem
+    OUT.mkdir(exist_ok=True)
+
+    print(f"[1/4] TTS ({args.voice}/{args.engine})")
+    audio = []
+    for step in board["steps"]:
+        audio.append(tts(step["say"], args.voice, args.engine, args.profile) if step.get("say") else None)
+    total = sum(a[1] for a in audio if a)
+    print(f"      {sum(1 for a in audio if a)} clips, {total:.1f}s narration")
+
+    work = Path(tempfile.mkdtemp(prefix="gk_tutorial_"))
+    db = work / "demo.db"
+    print(f"[2/4] demo server (temp DB {db})")
+    proc, base = start_server(db, free_port(), OUT / f"{name}.server.log")
+    try:
+        assert base.startswith("http://127.0.0.1:"), "refusing to record against a non-local server"
+        seed(db, board.get("fixtures", {}))
+        print(f"[3/4] recording {base}")
+        raw, trim, timeline = record(board, audio, base, work / "raw", args.headed)
+    finally:
+        proc.terminate()
+        proc.wait(timeout=10)
+
+    print("[4/4] mux")
+    srt = OUT / f"{name}.srt"
+    write_srt(board, audio, timeline, srt)
+    out = OUT / f"{name}.mp4"
+    mux(raw, trim, audio, timeline, srt, out)
+    shutil.copy(raw, OUT / f"{name}.raw.webm")
+    shutil.rmtree(work, ignore_errors=True)
+    print(f"done → {out}  ({probe_duration(out):.1f}s)")
+
+
+if __name__ == "__main__":
+    main()

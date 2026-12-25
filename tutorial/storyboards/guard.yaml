@@ -1,0 +1,112 @@
+# Guard tutorial — how the gate guard checks vehicles in and out.
+#
+# Each step: `say` (Hindi narration, optional) + `do` (list of browser actions).
+#   timing: during (default) — actions start together with the narration
+#           after            — actions run once the narration has finished
+#   pause:  extra silence (seconds) after the step, default 0.6
+#
+# Actions:
+#   goto: /path                    type: [selector, text]
+#   click: selector                select: [selector, value]
+#   highlight: selector            scroll: selector | top
+#   wait: seconds
+
+title: Gatekeeper — गार्ड के लिए ट्यूटोरियल
+output: guard
+viewport: {width: 390, height: 844}
+start_url: /login
+login: null          # we log in on camera in step 2
+
+# Demo rows inserted on top of the random seed data so the narration can
+# refer to fixed plates / houses.
+fixtures:
+  houses:
+    - {number: "512", floor: second, owner: "Ramesh Kumar", phone: "9810000512", plates: ["DL3CAB4821"]}
+
+steps:
+  - say: "नमस्ते! इस वीडियो में हम सीखेंगे कि गार्ड, Gatekeeper ऐप से गेट पर आने-जाने वाली गाड़ियों की एंट्री कैसे दर्ज करता है।"
+    do:
+      - wait: 0.5
+
+  - say: "सबसे पहले Sign in पेज पर गार्ड का पासवर्ड डालिए, और Sign in बटन दबाइए।"
+    do:
+      - type: ["input[name=password]", "guard"]
+      - wait: 0.4
+      - click: "button.btn"
+
+  - say: "अब आप Gate पेज पर हैं। जब कोई गाड़ी गेट पर आए, तो इस बॉक्स में उसके नंबर के आखिरी चार अंक लिखिए।"
+    do:
+      - highlight: "#vehicleSearch"
+      - wait: 2.5
+      - type: ["#vehicleSearch", "4821"]
+
+  - say: "नीचे गाड़ी का पूरा नंबर, मकान नंबर, फ्लोर और मालिक का नाम दिख जाता है। यहाँ लिखा है outside, यानी गाड़ी अभी बाहर है।"
+    do:
+      - highlight: "#suggest li"
+
+  - say: "गाड़ी अंदर आ रही है, इसलिए हरा Check in बटन दबाइए।"
+    do:
+      - wait: 1.8
+      - click: "#suggest li[data-plate=DL3CAB4821] button[data-direction=in]"
+
+  - say: "बस! एंट्री दर्ज हो गई। नीचे Recent activity में यह गाड़ी, IN और समय के साथ दिख रही है।"
+    do:
+      - scroll: "#recentBody tr:first-child"
+      - highlight: "#recentBody tr:first-child"
+
+  - say: "जब यही गाड़ी बाहर जाए, तो फिर से नंबर लिखिए, और इस बार लाल Check out बटन दबाइए।"
+    do:
+      - scroll: top
+      - type: ["#vehicleSearch", "4821"]
+      - wait: 1.2
+      - click: "#suggest li[data-plate=DL3CAB4821] button[data-direction=out]"
+
+  - say: "देखिए, अब यह गाड़ी OUT दिख रही है।"
+    do:
+      - scroll: "#recentBody tr:first-child"
+      - highlight: "#recentBody tr:first-child"
+
+  - say: "अब मेहमान की गाड़ी। अगर गाड़ी ऐप में रजिस्टर्ड नहीं है, तो log visitor vehicle लिंक पर क्लिक कीजिए।"
+    do:
+      - scroll: top
+      - highlight: "#visitorLink"
+      - wait: 2.2
+      - click: "#visitorLink"
+
+  - say: "मेहमान जिस घर में जा रहा है, उसका मकान नंबर लिखिए, और फ्लोर चुनिए।"
+    do:
+      - type: ["#visitorHouseNumber", "512"]
+      - wait: 0.5
+      - select: ["#visitorFloor", "second"]
+
+  - say: "घर रजिस्टर्ड है, इसलिए मालिक का नाम अपने-आप आ गया। अगर घर रजिस्टर्ड न हो, तो मालिक का नाम और फ़ोन नंबर आपको खुद भरना होगा।"
+    do:
+      - highlight: "#visitorLookupBanner"
+
+  - say: "अब मेहमान की गाड़ी का नंबर लिखिए, और Check in दबाइए।"
+    do:
+      - type: ["#visitorPlate", "HR26FM7305"]
+      - wait: 0.6
+      - click: "#visitorSubmit"
+
+  - say: "मेहमान की गाड़ी भी Recent activity में आ गई।"
+    do:
+      - scroll: "#recentBody tr:first-child"
+      - highlight: "#recentBody tr:first-child"
+
+  - say: "जब मेहमान वापस जाए, तो ऊपर उसका नंबर लिखिए, और Check out दबाइए।"
+    do:
+      - scroll: top
+      - type: ["#vehicleSearch", "7305"]
+      - wait: 1.2
+      - click: "#suggest li[data-plate=HR26FM7305] button[data-direction=out]"
+
+  - say: "मेहमान की गाड़ी अब OUT हो गई।"
+    do:
+      - scroll: "#recentBody tr:first-child"
+      - highlight: "#recentBody tr:first-child"
+
+  - say: "बस इतना ही! हर गाड़ी की एंट्री और एग्ज़िट दर्ज करने से, पूरे पॉकेट की सुरक्षा बेहतर होती है। धन्यवाद!"
+    do:
+      - scroll: top
+    pause: 1.5
