@@ -1127,7 +1127,10 @@ def _issue_otp(db, phone, ip):
         return "We can't send more codes today. Please try again tomorrow."
     now = now_ist_str()
     code = f"{secrets.randbelow(10**6):06d}"
-    text = f"Your Gatekeeper code is {code}. Valid {OTP_TTL_MINUTES} minutes. Don't share it."
+    # Kept deliberately bare: Indian operators silently block person-to-person
+    # SMS that look like OTPs ("code", "valid", "don't share"). This exact
+    # wording was tested to go through.
+    text = f"Gatekeeper PIN {code}"
     db.execute("UPDATE otp_codes SET used_at = ?, sms_text = NULL WHERE phone = ? AND used_at IS NULL",
                (now, phone))
     db.execute("INSERT INTO otp_codes (phone, code_hash, created_at, expires_at, ip, sms_text) "

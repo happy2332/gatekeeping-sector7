@@ -7,8 +7,8 @@
     <p class="flash flash--error">This isn't switched on yet. Please contact the admin.</p>
   {% else %}
     <p class="muted" style="margin:.2rem 0 .7rem">
-      We'll SMS a 6-digit code to your mobile{% if admin_number %} from {{ ('+' ~ admin_number) | phone }}{% endif %}.
-      Enter it here, then choose your PIN.
+      We'll SMS you a 6-digit number{% if admin_number %} from {{ ('+' ~ admin_number) | phone }}{% endif %},
+      like “Gatekeeper PIN 123456”. Enter it here, then choose your own 4-digit PIN.
     </p>
     <form method="post" class="grid">
       <label class="field">
@@ -17,7 +17,7 @@
       </label>
       {% if sent %}
         <label class="field">
-          <span>Code from SMS (valid {{ ttl }} minutes)</span>
+          <span>6-digit number from the SMS (valid {{ ttl }} minutes)</span>
           <input name="code" type="text" inputmode="numeric" pattern="[0-9 ]{6,7}" maxlength="7" autocomplete="one-time-code" required autofocus>
         </label>
         <button class="btn" name="action" value="verify">Continue</button>
