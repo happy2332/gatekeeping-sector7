@@ -33,7 +33,6 @@
           {% elif found.unregistered_house %}
             {%- set parts = found.unregistered_house.split(' ', 1) -%}
             {{ parts[0] }}{% if parts|length > 1 %} · {{ floor_labels.get(parts[1], parts[1]) }} Floor{% endif %}
-            <span class="muted" style="font-size:.8rem"> · not yet registered</span>
           {% else %}
             <span class="muted">—</span>
           {% endif %}
@@ -75,7 +74,6 @@
                   {%- set parts = r.unregistered_house.split(' ', 1) -%}
                   {{ parts[0] }}{% if parts|length > 1 %} · {{ floor_labels.get(parts[1], parts[1]) }} Floor{% endif %}
                   {% if r.owner_name %} · {{ r.owner_name }}{% endif %}
-                  <em style="font-style:normal">· not yet registered</em>
                 {% else %}
                   <em>no house on record</em>
                 {% endif %}

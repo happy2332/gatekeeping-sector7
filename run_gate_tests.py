@@ -199,12 +199,44 @@ check("visitor attached to 101", re.search(r"UP14XY9999.*?101", body, re.S))
 # Visitor by house_number string (the API also accepts this)
 status, _, _ = post("/api/log", json_body={
     "plate": "MH12AA1111", "direction": "in", "kind": "visitor",
-    "house_number": "201", "house_floor": "ground", "visitor_name": "Pooja",
+    "house_number": "201", "house_floor": "ground", "phone": "99887 76601",
 })
 check("POST visitor IN by house_number string returns 200", status == 200)
 _, body, _ = get("/inside")
 check("visitor by house_number attached to 201",
       re.search(r"MH12AA1111.*?201", body, re.S))
+
+section("VISITOR FORM RULES")
+status, body, _ = post("/api/log", json_body={
+    "plate": "MH12AA2222", "direction": "in", "kind": "visitor", "house_number": "201", "house_floor": "ground"})
+check("visitor check-in without phone → 400", status == 400 and "mobile number" in body, body)
+status, body, _ = post("/api/log", json_body={
+    "plate": "MH12AA2222", "direction": "in", "kind": "visitor", "house_number": "201", "phone": "12345"})
+check("invalid visitor phone → 400", status == 400, body)
+status, body, _ = post("/api/log", json_body={
+    "plate": "MH12AA2222", "direction": "in", "kind": "visitor", "house_number": "201", "phone": "9988776602"})
+check("floor is optional (house number + phone + vehicle is enough)", status == 200, body)
+_, body, _ = get("/inside")
+check("floor-less visitor shows the house number", re.search(r"MH12AA2222.*?201", body, re.S))
+status, body, _ = post("/api/log", json_body={
+    "plate": "MH12AA3333", "direction": "in", "kind": "visitor", "house_number": "777", "house_floor": "first",
+    "phone": "9988776603"})
+check("unregistered house still works, no owner name needed", status == 200, body)
+status, body, _ = post("/api/log", json_body={
+    "plate": "MH12AA3333", "direction": "out", "kind": "visitor"})
+check("visitor check-out from search result (no house sent) works", status == 200, body)
+_, body, _ = get("/log")
+check("check-out row keeps the house", re.search(r"MH12AA3333[\s\S]{0,600}?777", body) is not None)
+status, body, _ = post("/api/log", json_body={
+    "plate": "MH12AA4444", "direction": "in", "kind": "visitor", "house_number": "201", "house_floor": "tenth",
+    "phone": "9988776604"})
+check("bad floor value → 400", status == 400, body)
+_, body, _ = get("/gate")
+form = body.split('id="visitorForm"')[1].split("</form>")[0]
+check("gate form: no owner-name field", 'name="owner_name"' not in form and "Owner name" not in form)
+check("gate form: house, phone, vehicle red-asterisked; floor not", form.count('class="req"') == 3
+      and 'Floor</span>' in form)
+check("gate form: floor not required", re.search(r'<select id="visitorFloor" name="floor">', form) is not None)
 
 
 # -----------------------------------------------------------------

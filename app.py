@@ -983,33 +983,31 @@ def api_log():
     visitor_phone_for_movement = None
 
     if not house_id and house_number_raw:
+        # Gate "Log visitor vehicle" form: house number required, floor optional,
+        # visitor's phone required. Several profiles can share a house, so link
+        # the movement to a profile only on an exact number + floor match.
         number = validate_house_number(house_number_raw)
         if number is None:
             return jsonify({
                 "error": f"House number must be between {HOUSE_NUMBER_MIN} and {HOUSE_NUMBER_MAX}"
             }), 400
-        floor = validate_floor(house_floor_raw or "")
-        if floor is None:
-            return jsonify({"error": "Floor is required"}), 400
+        floor = None
+        if house_floor_raw:
+            floor = validate_floor(house_floor_raw)
+            if floor is None:
+                return jsonify({"error": "Pick a floor from the list"}), 400
+        if kind == "visitor" and direction == "in":
+            visitor_phone_for_movement = normalize_phone(data.get("phone") or "")
+            if not visitor_phone_for_movement:
+                return jsonify({"error": "Enter the visitor's 10-digit mobile number"}), 400
         existing = db.execute(
-            "SELECT id FROM houses WHERE number = ? AND floor = ?",
+            "SELECT id FROM houses WHERE number = ? AND floor = ? ORDER BY id LIMIT 1",
             (number, floor),
-        ).fetchone()
+        ).fetchone() if floor else None
         if existing:
             house_id = existing["id"]
         else:
-            # Visitor at an unregistered (number, floor). Don't create a houses
-            # row — only the resident's own /vehicles/new flow does that.
-            # Capture owner+phone on the movement so the audit log is complete.
-            owner_name = (data.get("owner_name") or "").strip()
-            phone_str = (data.get("phone") or "").strip()
-            if not owner_name:
-                return jsonify({"error": "Owner name is required"}), 400
-            if not phone_str:
-                return jsonify({"error": "Phone number is required"}), 400
-            visitor_house_label = f"{number} {floor}"
-            visitor_name_for_movement = owner_name
-            visitor_phone_for_movement = phone_str
+            visitor_house_label = f"{number} {floor}" if floor else str(number)
 
     vehicle_id = None
     if kind == "resident":
@@ -1018,6 +1016,18 @@ def api_log():
             vehicle_id = v["id"]
             house_id = house_id or v["house_id"]
 
+    if not house_id and not visitor_house_label and kind == "visitor":
+        # Check-out (or re-check-in) from a search result: carry over the
+        # house and phone from this plate's last entry.
+        prev = db.execute(
+            "SELECT house_id, visitor_house, visitor_phone, visitor_name FROM movements "
+            "WHERE plate = ? AND (house_id IS NOT NULL OR visitor_house IS NOT NULL) "
+            "ORDER BY id DESC LIMIT 1", (plate,)).fetchone()
+        if prev:
+            house_id = prev["house_id"]
+            visitor_house_label = prev["visitor_house"]
+            visitor_phone_for_movement = visitor_phone_for_movement or prev["visitor_phone"]
+            visitor_name_for_movement = prev["visitor_name"]
     if not house_id and not visitor_house_label:
         return jsonify({"error": "House is required for every log entry"}), 400
 

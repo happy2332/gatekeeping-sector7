@@ -170,7 +170,7 @@ check("guard CAN create houses (residents can too)", status in (200, 302) and st
 # But guard CAN log via api/log
 status, _, _ = post("/api/log",
     json_body={"plate": "GUARD1", "direction": "in", "kind": "visitor",
-               "house_number": "101", "house_floor": "ground"})
+               "house_number": "101", "house_floor": "ground", "phone": "9988776610"})
 check("guard CAN POST /api/log", status == 200)
 # Re-login as admin for the rest of the suite
 post("/logout")

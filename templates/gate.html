@@ -14,14 +14,11 @@
 
 <section id="visitorSection" class="card hidden">
   <h2>Log visitor vehicle</h2>
-  <p class="muted" style="margin:.2rem 0 .8rem">
-    Pick the house number and floor. If it's already registered, owner
-    auto-fills. If not, type the owner's name (and phone if you have it).
-  </p>
+  <style>.req { color: var(--out); font-weight: 700; }</style>
 
   <form id="visitorForm" class="grid">
     <label class="field">
-      <span>House number</span>
+      <span>House number <span class="req">*</span></span>
       <input id="visitorHouseNumber" name="number" type="number" list="visitorHouseNumbers"
              placeholder="e.g. 633" required autocomplete="off"
              inputmode="numeric"
@@ -35,8 +32,8 @@
     </label>
     <label class="field">
       <span>Floor</span>
-      <select id="visitorFloor" name="floor" required>
-        <option value="" disabled selected>Pick a floor</option>
+      <select id="visitorFloor" name="floor">
+        <option value="" selected>Pick a floor</option>
         {% for key in all_floors %}
           <option value="{{ key }}">{{ floor_labels[key] }}</option>
         {% endfor %}
@@ -45,19 +42,14 @@
 
     <p id="visitorLookupBanner" class="muted" hidden style="margin:.1rem 0;font-size:.9rem"></p>
 
-    <div id="visitorNewFields" class="grid">
-      <label class="field">
-        <span>Owner name</span>
-        <input id="visitorOwner" name="owner_name" placeholder="e.g. Mukesh Gupta" required>
-      </label>
-      <label class="field">
-        <span>Phone <em>(optional)</em></span>
-        <input id="visitorPhone" name="phone" placeholder="10-digit number" inputmode="tel">
-      </label>
-    </div>
+    <label class="field">
+      <span>Visitor's phone <span class="req">*</span></span>
+      <input id="visitorPhone" name="phone" type="tel" placeholder="10-digit mobile number" inputmode="tel"
+             required autocomplete="off">
+    </label>
 
     <label class="field">
-      <span>Vehicle number</span>
+      <span>Vehicle number <span class="req">*</span></span>
       <input id="visitorPlate" name="plate" placeholder="e.g. HR26FM8872" required autocapitalize="characters">
     </label>
     <button id="visitorSubmit" type="submit" data-direction="in" class="btn btn--in">Check in</button>
@@ -172,12 +164,10 @@
 
   const visitorNumEl   = document.getElementById('visitorHouseNumber');
   const visitorFloorEl = document.getElementById('visitorFloor');
-  const visitorOwnerEl = document.getElementById('visitorOwner');
   const visitorPhoneEl = document.getElementById('visitorPhone');
   const visitorPlate   = document.getElementById('visitorPlate');
   const visitorSubmit  = document.getElementById('visitorSubmit');
   const visitorBanner  = document.getElementById('visitorLookupBanner');
-  const visitorNewWrap = document.getElementById('visitorNewFields');
   const visitorNumHelp = document.getElementById('visitorHouseNumberHelp');
   const NUM_MIN = {{ house_number_min }};
   const NUM_MAX = {{ house_number_max }};
@@ -199,23 +189,15 @@
     return valid;
   }
 
-  function visitorSetExisting(match) {
+  // Informational only: who lives there (several profiles can share a house).
+  function visitorShowHouse(matches) {
+    if (!matches.length) { visitorBanner.hidden = true; return; }
+    const m = matches[0];
+    const fl = FLOOR_LABELS[m.floor] || m.floor || '';
+    const names = [...new Set(matches.map(x => x.owner_name).filter(Boolean))].join(', ');
     visitorBanner.hidden = false;
-    const fl = FLOOR_LABELS[match.floor] || match.floor || '';
-    visitorBanner.innerHTML = `Visiting <strong>house ${esc(match.number)} (${esc(fl)} Floor)</strong>` +
-      (match.owner_name ? ` &mdash; ${esc(match.owner_name)}` : '') + '.';
-    visitorNewWrap.style.display = 'none';
-    visitorOwnerEl.required = false;
-    visitorOwnerEl.value = match.owner_name || '';
-    visitorPhoneEl.value = match.phone || '';
-  }
-
-  function visitorSetNewHouse() {
-    visitorBanner.hidden = true;
-    visitorNewWrap.style.display = '';
-    visitorOwnerEl.required = true;
-    visitorOwnerEl.value = '';
-    visitorPhoneEl.value = '';
+    visitorBanner.innerHTML = `Visiting <strong>house ${esc(m.number)} (${esc(fl)} Floor)</strong>` +
+      (names ? ` &mdash; ${esc(names)}` : '') + '.';
   }
 
   let visitorLookupTimer = null;
@@ -227,19 +209,15 @@
     if (key === visitorLookupKey) return;
     visitorLookupKey = key;
     if (!number || !floor || !visitorCheckNumber()) {
-      visitorSetNewHouse();
+      visitorShowHouse([]);
       return;
     }
     try {
       const r = await fetch('/api/houses/lookup?number=' + encodeURIComponent(number) + '&floor=' + encodeURIComponent(floor));
       const data = await r.json();
-      if (data.matches && data.matches.length === 1) {
-        visitorSetExisting(data.matches[0]);
-      } else {
-        visitorSetNewHouse();
-      }
+      visitorShowHouse(data.matches || []);
     } catch (e) {
-      visitorSetNewHouse();
+      visitorShowHouse([]);
     }
   }
   visitorNumEl.addEventListener('input', () => {
@@ -253,7 +231,6 @@
   visitorForm.addEventListener('submit', async (e) => {
     e.preventDefault();
     if (!visitorCheckNumber()) return;
-    if (!visitorFloorEl.value) return;
 
     const data = {
       plate: visitorPlate.value,
@@ -261,7 +238,6 @@
       kind: 'visitor',
       house_number: visitorNumEl.value.trim(),
       house_floor: visitorFloorEl.value,
-      owner_name: visitorOwnerEl.value.trim(),
       phone: visitorPhoneEl.value.trim(),
     };
     const ok = await postLog(data);
@@ -269,8 +245,6 @@
       visitorForm.reset();
       visitorBanner.hidden = true;
       visitorLookupKey = '';
-      visitorNewWrap.style.display = '';
-      visitorOwnerEl.required = true;
       refreshRecent();
     }
   });
