@@ -58,6 +58,31 @@
 </section>
 
 <section class="card">
+  <h2>Recent SMS forwards</h2>
+  {% if not sms_hook_enabled %}
+    <p class="muted" style="margin:0">Switched off: set <code>GK_SMS_HOOK_SECRET</code> to enable automatic approval.</p>
+  {% elif not hook_events %}
+    <p class="muted" style="margin:0">Your phone hasn't forwarded any SMS yet. Send a test PIN request SMS to your number.</p>
+  {% else %}
+    <p class="muted" style="margin:0 0 .4rem;font-size:.85rem">Each time MacroDroid on your phone calls the site.</p>
+    <ul style="list-style:none;padding:0;margin:0;font-size:.9rem">
+      {% for e in hook_events %}
+        <li style="padding:.3rem 0;border-bottom:1px solid var(--line)">
+          {{ e.ts | as_time12 }} · <strong>{{ e.result }}</strong>
+          {% if e.code %} · code {{ e.code }}{% endif %}
+          {% if e.sender_last4 %} · from …{{ e.sender_last4 }}{% endif %}
+        </li>
+      {% endfor %}
+    </ul>
+    <p class="muted" style="margin:.4rem 0 0;font-size:.8rem">
+      <strong>bad signature</strong> = wrong secret in the X-Hook-Token header ·
+      <strong>ignored: no code</strong> = the SMS text didn't reach the site (check the [sms_message] magic text) ·
+      <strong>flagged</strong> = sender didn't match the request (correct for the bad-case test)
+    </p>
+  {% endif %}
+</section>
+
+<section class="card">
   <h2>Export logs</h2>
   <p class="muted">Download every movement log entry as a CSV file.</p>
   <a class="btn" href="{{ url_for('admin_export_csv') }}" style="display:inline-block;text-decoration:none">Download CSV</a>

@@ -300,6 +300,15 @@ def init_db():
         CREATE INDEX IF NOT EXISTS idx_pin_requests_phone ON pin_requests(phone, created_at);
         CREATE INDEX IF NOT EXISTS idx_pin_requests_code ON pin_requests(code);
 
+        -- Every call to /hooks/sms, so the admin can see the phone is reaching us.
+        CREATE TABLE IF NOT EXISTS hook_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            ts TEXT NOT NULL,
+            result TEXT NOT NULL,
+            sender_last4 TEXT,
+            code TEXT
+        );
+
         -- Wrong-PIN log for the 24-hour guess cap.
         CREATE TABLE IF NOT EXISTS pin_failures (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1472,6 +1481,21 @@ PIN_CODE_RE = re.compile(r"Gatekeeper PIN request\s+(\d{4}-\d{4})")
 
 @app.post("/hooks/sms")
 def sms_hook():
+    resp, status = _sms_hook_inner()
+    body = resp.get_json(silent=True) or {}
+    result = body.get("result") or body.get("error") or str(status)
+    if body.get("why"):
+        result += f": {body['why']}"
+    if status != 404:  # nothing to record while the feature is switched off
+        db = get_db()
+        db.execute("INSERT INTO hook_events (ts, result, sender_last4, code) VALUES (?, ?, ?, ?)",
+                   (now_ist_str(), result[:60], g.get("hook_sender_last4"), g.get("hook_code")))
+        db.execute("DELETE FROM hook_events WHERE id NOT IN (SELECT id FROM hook_events ORDER BY id DESC LIMIT 50)")
+        db.commit()
+    return resp, status
+
+
+def _sms_hook_inner():
     """Forwarded SMS from the admin's phone. Approves a pending PIN request only
     when the SMS sender (set by the phone network) is the requested number."""
     if not SMS_HOOK_SECRET:
@@ -1499,8 +1523,10 @@ def sms_hook():
     for key in ("from", "text"):
         if not data.get(key):
             data[key] = request.values.get(key, "")
-    app.logger.info("sms hook: from=%s code=%s", normalize_phone(str(data.get("from", ""))),
-                    (PIN_CODE_RE.search(str(data.get("text", ""))) or [None, None])[1])
+    sender_norm = normalize_phone(str(data.get("from", "")))
+    g.hook_sender_last4 = (sender_norm or re.sub(r"\D", "", str(data.get("from", ""))))[-4:] or None
+    found = PIN_CODE_RE.search(str(data.get("text", "")))
+    g.hook_code = found.group(1) if found else None
     # Ignore stale deliveries (the app retries; a captured request can't be replayed later).
     stamp = data.get("receivedStamp")
     if isinstance(stamp, (int, float)):
@@ -1584,7 +1610,9 @@ def admin():
             """
         ).fetchone()["c"],
     }
-    return render_template("admin.html", stats=stats,
+    hook_events = db.execute("SELECT * FROM hook_events ORDER BY id DESC LIMIT 8").fetchall()
+    return render_template("admin.html", stats=stats, hook_events=hook_events,
+                           sms_hook_enabled=bool(SMS_HOOK_SECRET),
                            pin_requests=pending_pin_requests(db),
                            pin_request_number=PIN_REQUEST_NUMBER)
 

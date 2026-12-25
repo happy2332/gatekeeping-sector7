@@ -21,4 +21,4 @@ COPY . .
 EXPOSE 8080
 
 # Fly's volume will be mounted at /data; the app reads GK_DB from env.
-CMD ["gunicorn", "--workers", "1", "--threads", "2", "--bind", "0.0.0.0:8080", "app:app"]
+CMD ["gunicorn", "--workers", "1", "--threads", "2", "--bind", "0.0.0.0:8080", "--access-logfile", "-", "app:app"]

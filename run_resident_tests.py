@@ -314,6 +314,10 @@ form = urllib.parse.urlencode({"from": "9810000515", "text": f"Gatekeeper PIN re
 st, res = hook_token(form, ctype="application/x-www-form-urlencoded")
 check("token: form-encoded body also works", res.get("result") == "approved", res)
 
+section("ADMIN SEES HOOK EVENTS")
+_, body, _, _ = admin.get("/admin")
+check("admin shows recent SMS forwards", "Recent SMS forwards" in body and "approved" in body and "bad signature" in body)
+
 section("RATE LIMIT")
 spam = Client()
 codes = [request_pin(spam, "9810000777") for _ in range(4)]
