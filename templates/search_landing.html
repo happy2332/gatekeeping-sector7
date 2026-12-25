@@ -7,9 +7,9 @@
     Enter a vehicle number to see whose it is and which house.
     Spaces and case don't matter.
   </p>
-  <form method="get" class="row" style="margin:.4rem 0 .4rem">
+  <form method="get" class="row" style="margin:.4rem 0 .4rem" onsubmit="this.q.blur()">
     <input name="q" value="{{ q or '' }}" placeholder="e.g. HR26FM8872"
-           autocomplete="off" autocapitalize="characters" autofocus required>
+           autocomplete="off" autocapitalize="characters" enterkeyhint="search"{% if not q %} autofocus{% endif %} required>
     <button class="btn" style="flex:0 0 auto">Search</button>
     {% if q %}<a class="btn" style="flex:0 0 auto;background:#6b7280" href="{{ url_for('index') }}">Clear</a>{% endif %}
   </form>
