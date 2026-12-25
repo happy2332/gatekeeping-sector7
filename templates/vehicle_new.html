@@ -45,7 +45,7 @@
         <input id="phoneInput" name="phone" placeholder="10-digit number" inputmode="tel" required>
       </label>
       {% if phone_masking_enabled %}
-        <label class="checkbox">
+        <label class="checkbox" id="phoneMaskField">
           <input type="checkbox" name="phone_masked" value="1">
           <span>Hide phone from residents <em>(only admin and guard can see it)</em></span>
         </label>
@@ -113,9 +113,12 @@
     let timer = null;
     let lastKey = '';
 
+    const maskField = document.getElementById('phoneMaskField');  // only when GK_PHONE_MASKING is on
+
     function setNewHouseMode() {
       banner.hidden = true;
       newWrap.style.display = '';
+      if (maskField) maskField.style.display = '';
       ownerEl.required = true;
       phoneEl.required = true;
       ownerEl.readOnly = false;
@@ -126,14 +129,23 @@
     }
 
     function setExistingHouseMode(match) {
-      banner.hidden = false;
       const fl = FLOOR_LABELS[match.floor] || match.floor || '';
-      banner.innerHTML = `Adding to <strong>house ${match.number} (${fl})</strong>` +
-        (match.owner_name ? ` &mdash; ${match.owner_name}` : '') +
-        `. Owner and phone are taken from the existing record.`;
-      newWrap.style.display = 'none';
+      // Build with text nodes, not innerHTML: owner names are user-supplied.
+      const strong = document.createElement('strong');
+      strong.textContent = `house ${match.number} (${fl} Floor)`;
+      banner.replaceChildren(
+        'Adding to ', strong,
+        '. This house is already registered — owner and phone below are from the existing record.'
+      );
+      banner.hidden = false;
+      // Keep owner + phone visible but locked, so the resident can confirm
+      // it's the right house before attaching a vehicle.
+      newWrap.style.display = '';
+      if (maskField) maskField.style.display = 'none';
       ownerEl.required = false;
       phoneEl.required = false;
+      ownerEl.readOnly = true;
+      phoneEl.readOnly = true;
       ownerEl.value = match.owner_name || '';
       phoneEl.value = match.phone || '';
       submit.textContent = `Add vehicle to ${match.number} (${fl})`;

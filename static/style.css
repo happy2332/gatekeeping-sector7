@@ -78,6 +78,7 @@ select {
   width: 100%; padding: .7rem .8rem; border: 1px solid var(--line);
   border-radius: 8px; font-size: 1rem; background: #fff;
 }
+input[readonly] { background: #f3f4f6; color: #374151; cursor: default; }
 input:focus, select:focus { outline: 2px solid #2563eb33; border-color: #2563eb; }
 input:disabled, select:disabled, button:disabled, .btn:disabled, .link:disabled {
   background: #f3f4f6; color: #9ca3af; cursor: not-allowed; border-color: #e5e7eb;
