@@ -18,11 +18,12 @@
 <section class="card" id="pin-requests">
   <h2>PIN requests</h2>
   {% if not pin_request_number %}
-    <p class="flash flash--error">Switched off: set <code>GK_PIN_REQUEST_NUMBER</code> (your WhatsApp/SMS number) to let residents request a PIN.</p>
+    <p class="flash flash--error">Switched off: set <code>GK_PIN_REQUEST_NUMBER</code> (your SMS number) to let residents request a PIN.</p>
   {% endif %}
   <p class="muted" style="margin:.2rem 0 .6rem">
-    Easiest: tap the link inside the resident's WhatsApp/SMS — it opens that exact request.
-    To approve you type the last 4 digits of the number the message came from; the app checks it matches.
+    Requests are approved automatically when the SMS reaches your phone from the right number
+    (see Recent SMS forwards). To approve one by hand, tap Review and type the last 4 digits of
+    the number the SMS came from; the app checks it matches.
   </p>
   {% for item in pin_requests %}
     {% set r = item.req %}

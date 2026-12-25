@@ -23,14 +23,14 @@
     {% endif %}
     <form method="post" action="{{ url_for('admin_pin_request', req_id=r.id, action='approve') }}" class="grid">
       <label class="field">
-        <span>Last 4 digits of the number this WhatsApp/SMS came from</span>
+        <span>Last 4 digits of the number this SMS came from</span>
         <input name="sender_last4" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" placeholder="e.g. 0512" required autofocus
                style="font-size:1.3rem;letter-spacing:.2em">
       </label>
       <button class="btn btn--in">Approve</button>
     </form>
     <p class="muted" style="font-size:.85rem;margin:.6rem 0">
-      Look at the chat's header in WhatsApp (or the SMS sender), not at what the message says.
+      Look at the SMS sender's number, not at what the message says.
       If it came from a different number, reject it.
     </p>
     <form method="post" action="{{ url_for('admin_pin_request', req_id=r.id, action='reject') }}">

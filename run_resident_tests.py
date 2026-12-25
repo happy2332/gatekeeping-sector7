@@ -118,10 +118,10 @@ alice = Client()  # owner of 512
 code = request_pin(alice, "9810000512")
 check("request shows an 8-digit code", bool(code), code)
 _, body, _, _ = alice.get("/me/pin-request/wait")
-check("wait page has WhatsApp + SMS links to the admin number",
-      "wa.me/919999900000" in body and "sms:+919999900000" in body)
-check("message text carries a link to this exact request",
-      f"/admin/pin/{code}" in body)
+check("wait page has the SMS link to the admin number", "sms:+919999900000" in body)
+check("no WhatsApp option any more", "wa.me" not in body and "WhatsApp" not in body)
+check("wait page shows copyable 'To' number and exact message",
+      "+91 99999 00000" in body and f"Gatekeeper PIN request {code}" in body and 'data-copy="+919999900000"' in body)
 check("status is pending", status(alice) == "pending")
 st, _, loc, _ = alice.get("/me/set-pin", follow=False)
 check("cannot set PIN before approval", st in (301, 302) and "/me/pin-request/wait" in loc, f"{st} {loc}")

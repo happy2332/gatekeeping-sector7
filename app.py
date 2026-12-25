@@ -48,7 +48,7 @@ app.config.update(
 # ---- Resident profiles: phone number + PIN ---------------------------------
 # A profile is a phone number; it owns every house whose `phone` matches.
 # First-time (and forgotten) PINs: the resident sends a short request code by
-# WhatsApp/SMS *from their own phone* to PIN_REQUEST_NUMBER; the admin checks
+# SMS *from their own phone* to PIN_REQUEST_NUMBER; the admin checks
 # the sender matches and taps Approve; the resident's browser then sets a PIN.
 # PIN_REQUEST_NUMBER is digits with country code (e.g. 9198XXXXXXXX). Unset =
 # PIN requests switched off (fail closed). Kept out of the repo on purpose.
@@ -1088,14 +1088,9 @@ def _owned_house(db, house_id, phone):
 
 
 def _pin_message(code):
-    """Text the resident sends. The link lets the admin open exactly this
-    request from the chat (admin login required to see anything)."""
-    base = (os.environ.get("GK_PUBLIC_URL") or request.url_root).rstrip("/")
-    return f"Gatekeeper PIN request {code}\nAdmin: {base}{url_for('admin_pin_review', code=code)}"
-
-
-def _wa_link(code):
-    return f"https://wa.me/{PIN_REQUEST_NUMBER}?text={urllib.parse.quote(_pin_message(code))}"
+    """Exact SMS text the resident sends. Kept short so it can be typed by
+    hand (e.g. when the page is open on a computer)."""
+    return f"Gatekeeper PIN request {code}"
 
 
 def _sms_link(code):
@@ -1267,7 +1262,7 @@ def pin_request_wait():
     if state == "approved":
         return redirect(url_for("set_pin"))
     return render_template("me_pin_wait.html", req=row, state=state,
-                           wa_link=_wa_link(row["code"]), sms_link=_sms_link(row["code"]),
+                           sms_link=_sms_link(row["code"]), sms_text=_pin_message(row["code"]),
                            admin_number=PIN_REQUEST_NUMBER)
 
 
@@ -1440,7 +1435,7 @@ def admin_pin_request(req_id, action):
         flash("That request is no longer pending", "error")
         return redirect(url_for("admin"))
     if action == "approve":
-        # The admin types the last 4 digits of the number the WhatsApp/SMS
+        # The admin types the last 4 digits of the number the SMS
         # actually came from; the app does the comparison, not the admin's eye.
         typed = re.sub(r"\D", "", request.form.get("sender_last4", ""))
         back = url_for("admin_pin_review", code=row["code"])
@@ -1462,7 +1457,7 @@ def admin_pin_request(req_id, action):
 @app.route("/admin/pin/<code>")
 @admin_required
 def admin_pin_review(code):
-    """Opened from the link inside the resident's WhatsApp/SMS."""
+    """Manual review of one request (fallback when auto-approval isn't running)."""
     db = get_db()
     row = db.execute("SELECT * FROM pin_requests WHERE code = ? ORDER BY id DESC LIMIT 1",
                      (code,)).fetchone()
