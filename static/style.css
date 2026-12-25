@@ -156,7 +156,7 @@ input:disabled, select:disabled, button:disabled, .btn:disabled, .link:disabled 
 .badge--visitor  { background:#fef3c7; color:#92400e; border-color:#fde68a; }
 .badge--unknown  { background:#e5e7eb; color:#374151; border-color:#d1d5db; }
 .flash {
-  padding: .6rem .9rem; border-radius: 8px; margin: 0 0 .8rem;
+  padding: .6rem .9rem; border-radius: 8px; margin: 0 0 .8rem; text-align: center;
   background: #ecfeff; color: #155e75; border: 1px solid #a5f3fc;
 }
 .flash--error { background:#fef2f2; color:#991b1b; border-color:#fecaca; }
@@ -236,3 +236,5 @@ table.data th[aria-sort="descending"]::after { content: "▼"; opacity: 1; color
   .btn { padding: .9rem 1rem; }
   table.data { font-size: .9rem; }
 }
+
+button.link:disabled { color: var(--muted, #6b7280); background: none; text-decoration: none; cursor: default; }

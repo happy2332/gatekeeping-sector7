@@ -11,8 +11,8 @@ start_url: /
 fixtures:
   houses:
     - {number: "629", owner: "Happy Mittal",  phone: "9810000629", plates: ["HR26FM8872"]}
-    - {number: "644", floor: ground, owner: "Rakesh Chopra", phone: "9810000644", plates: ["HR26FM8710"]}
-  reserved_contains: ["FM8", "ZZ0000"]   # partial "FM8" lists exactly these two
+    - {number: "644", floor: ground, owner: "Rakesh Chopra", phone: "9810000644", plates: ["DL3CAB8872"]}
+  reserved_contains: ["8872", "ZZ0000"]   # partial "8872" (last 4 digits) lists exactly these two
 
 steps:
   - say: "नमस्कार! Gatekeeper – Sector 7 Pocket C में आपका स्वागत है।"
@@ -45,7 +45,7 @@ steps:
   - say: "अगर आपको गाड़ी का पूरा नंबर याद नहीं है, तो आप नंबर का कुछ हिस्सा भी लिख सकते हैं।"
     do:
       - wait: 2.0
-      - type: ["input[name=q]", "FM8"]
+      - type: ["input[name=q]", "8872"]
 
   - say: "अब Search बटन दबाएँ। आपके सामने मिलते-जुलते सभी वाहनों की सूची आ जाएगी, जिसमें उनके मालिकों के नाम भी दिखाई देंगे।"
     do:
@@ -56,7 +56,7 @@ steps:
   - say: "जिस गाड़ी की जानकारी चाहिए, उस पर टैप करें।"
     do:
       - wait: 1.0
-      - click: "section.card ul a[href*='HR26FM8710']"
+      - click: "section.card ul a[href*='DL3CAB8872']"
       - wait: 0.6
       - highlight: ".house-info"
 

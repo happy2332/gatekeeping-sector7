@@ -9,6 +9,7 @@
     <p class="muted" style="margin:.2rem 0 .7rem">
       We'll SMS you a 6-digit number{% if admin_number %} from {{ ('+' ~ admin_number) | phone }}{% endif %},
       like “Gatekeeper PIN 123456”. Enter it here, then choose your own 4-digit PIN.
+      You can ask for up to {{ per_day }} codes a day.
     </p>
     <form method="post" class="grid">
       <label class="field">
@@ -21,11 +22,33 @@
           <input name="code" type="text" inputmode="numeric" pattern="[0-9 ]{6,7}" maxlength="7" autocomplete="one-time-code" required autofocus>
         </label>
         <button class="btn" name="action" value="verify">Continue</button>
-        <button class="link" name="action" value="send" formnovalidate style="justify-self:start">Didn't get it? Send again</button>
+        <button class="link" id="resend" name="action" value="send" formnovalidate style="justify-self:start"
+                data-wait="{{ wait_seconds }}">Didn't get it? Send again</button>
+        {% if codes_left is not none %}
+          <p class="muted" style="margin:0;font-size:.85rem">
+            {{ codes_left }} more code{{ '' if codes_left == 1 else 's' }} can be sent today.
+          </p>
+        {% endif %}
       {% else %}
         <button class="btn" name="action" value="send">Send me a code</button>
       {% endif %}
     </form>
+    <script>
+      (function () {
+        var b = document.getElementById("resend");
+        if (!b) return;
+        var left = parseInt(b.dataset.wait || "0", 10), label = b.textContent;
+        if (left <= 0) return;
+        b.disabled = true;
+        function tick() {
+          if (left <= 0) { b.disabled = false; b.textContent = label; return; }
+          b.textContent = "Send again in " + left + "s";
+          left -= 1;
+          setTimeout(tick, 1000);
+        }
+        tick();
+      })();
+    </script>
     {% if limit_reached %}
       {% set contact_lead = "Please contact the admin directly:" %}{% include "_contact_admin.html" %}
     {% elif sent %}

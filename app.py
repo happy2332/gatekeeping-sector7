@@ -62,7 +62,7 @@ PHONE_WEBHOOK_URL = os.environ.get("GK_PHONE_WEBHOOK_URL", "")
 RESIDENT_SESSION_DAYS = 90
 app.permanent_session_lifetime = timedelta(days=RESIDENT_SESSION_DAYS)
 PIN_MAX_FAILS = 3                     # wrong PINs in a row → PIN must be reset by SMS code (no lock)
-DEFAULT_PIN = "1234"                  # what the admin's "Reset PIN" sets; must be changed at next sign-in
+DEFAULT_PIN = "0000"                  # what the admin's "Reset PIN" sets; must be changed at next sign-in
 STAFF_LOGIN_MAX_FAILS = 3             # wrong staff passwords per device (IP) per 24h → "contact the admin"
 FIND_PARTIAL_MIN_DIGITS = 4           # partial Find needs at least the last 4 digits (stops listing everyone)
 # Shown as "contact the admin" when someone is stuck. Fly secret, not in the repo.
@@ -1141,7 +1141,7 @@ def resident_required(view):
             return redirect(url_for("resident_login", next=request.path))
         if view.__name__ != "change_pin" and get_db().execute(
                 "SELECT pin_default FROM residents WHERE phone = ?", (phone,)).fetchone()["pin_default"]:
-            flash(f"A simple PIN like {DEFAULT_PIN} is not allowed. Please choose your own 4-digit PIN first.", "error")
+            flash(f"{DEFAULT_PIN} is a temporary PIN set by the admin. Please choose your own PIN now.", "error")
             return redirect(url_for("change_pin"))
         return view(*args, **kwargs)
     return wrapped
@@ -1153,6 +1153,17 @@ def _otp_hash(phone, code):
 
 
 OTP_LIMIT_MSG = "No more codes can be sent today. Please contact the admin directly."
+
+
+def _otp_status(db, phone):
+    """(seconds until another code may be requested, codes left today) for `phone`."""
+    last = db.execute("SELECT MAX(created_at) m FROM otp_codes WHERE phone = ?", (phone,)).fetchone()["m"]
+    wait = 0
+    if last:
+        wait = max(0, OTP_COOLDOWN_SECONDS - int((now_ist() - _parse_ts(last)).total_seconds()))
+    used = db.execute("SELECT COUNT(*) c FROM otp_codes WHERE phone = ? AND created_at >= ?",
+                      (phone, _ts_plus(days=-1))).fetchone()["c"]
+    return wait, max(0, OTPS_PER_PHONE_PER_DAY - used)
 
 
 def _issue_otp(db, phone, ip):
@@ -1229,7 +1240,6 @@ def _otp_verified_phone():
     return None
 
 
-WEAK_PINS = {"1234", "4321", "2580", "0852", "1212", "6969", "1122", "2468", "1357", "0123", "9876"}
 
 
 def _pin_problem(pin, pin2):
@@ -1237,8 +1247,6 @@ def _pin_problem(pin, pin2):
         return "PIN must be exactly 4 digits"
     if pin != pin2:
         return "The two PINs don't match"
-    if pin in WEAK_PINS or len(set(pin)) == 1:
-        return "That PIN is too easy to guess — pick another"
     return None
 
 
@@ -1290,7 +1298,7 @@ def resident_login():
         session["resident_phone"] = phone
         session["resident_pin_ver"] = row["pin_version"]
         if row["pin_default"]:
-            flash(f"A simple PIN like {DEFAULT_PIN} is not allowed. Please choose your own 4-digit PIN now.", "error")
+            flash(f"{DEFAULT_PIN} is a temporary PIN set by the admin. Please choose your own PIN now.", "error")
             return redirect(url_for("change_pin"))
         return redirect(_safe_next() or url_for("me"))
     return render_template("me_login.html", phone="")
@@ -1307,7 +1315,8 @@ def resident_logout():
 @app.route("/me/get-pin", methods=["GET", "POST"])
 def get_pin():
     enabled = bool(SMS_HOOK_SECRET and PHONE_WEBHOOK_URL)
-    ctx = dict(enabled=enabled, admin_number=PIN_REQUEST_NUMBER, ttl=OTP_TTL_MINUTES)
+    ctx = dict(enabled=enabled, admin_number=PIN_REQUEST_NUMBER, ttl=OTP_TTL_MINUTES,
+               per_day=OTPS_PER_PHONE_PER_DAY, wait_seconds=0, codes_left=None)
     if request.method == "POST" and enabled:
         raw_phone = request.form.get("phone", "")
         phone = normalize_phone(raw_phone)
@@ -1315,16 +1324,21 @@ def get_pin():
             flash(PHONE_ERROR, "error")
             return render_template("me_get_pin.html", phone=raw_phone, sent=False, **ctx)
         if request.form.get("action") == "send":
-            problem = _issue_otp(get_db(), phone, client_ip())
+            db = get_db()
+            problem = _issue_otp(db, phone, client_ip())
             if problem:
                 flash(problem, "error")
             else:
                 flash(f"Code sent by SMS to {filter_phone(phone)}. It can take a minute.", "ok")
-            return render_template("me_get_pin.html", phone=raw_phone, sent=not problem,
+            ctx["wait_seconds"], ctx["codes_left"] = _otp_status(db, phone)
+            # A "wait a minute" refusal still means a code is on its way: keep the code box.
+            on_its_way = not problem or problem.startswith("A code was just sent")
+            return render_template("me_get_pin.html", phone=raw_phone, sent=on_its_way,
                                    limit_reached=problem == OTP_LIMIT_MSG, **ctx)
         code = re.sub(r"\s", "", request.form.get("code", ""))
         if not _check_otp(get_db(), phone, code):
-            flash("That code is wrong or has expired. Tap “Send me a code” for a new one.", "error")
+            flash("That code is wrong or has expired. Tap “Send again” for a new one.", "error")
+            ctx["wait_seconds"], ctx["codes_left"] = _otp_status(get_db(), phone)
             return render_template("me_get_pin.html", phone=raw_phone, sent=True, **ctx)
         session["otp_phone"] = phone
         session["otp_verified_at"] = now_ist_str()
@@ -1386,6 +1400,8 @@ def change_pin():
             flash(f"Current PIN is wrong. {left} {'try' if left == 1 else 'tries'} left.", "error")
             return render_template("me_change_pin.html")
         problem = _pin_problem(request.form.get("pin", ""), request.form.get("pin2", ""))
+        if not problem and check_password_hash(row["pin_hash"], request.form.get("pin", "")):
+            problem = "The new PIN must be different from your current PIN"
         if problem:
             flash(problem, "error")
             return render_template("me_change_pin.html")
@@ -1557,9 +1573,12 @@ def admin_reset_pin(phone):
                failed_attempts = 0, locked_until = NULL, must_reset = 0, pin_default = 1,
                pin_set_at = excluded.pin_set_at""",
         (phone, generate_password_hash(DEFAULT_PIN), secrets.token_hex(8), now, now))
+    # Fresh start: their SMS-code count for today and any old wrong-PIN log.
+    db.execute("DELETE FROM otp_codes WHERE phone = ?", (phone,))
+    db.execute("DELETE FROM pin_failures WHERE phone = ?", (phone,))
     db.commit()
-    flash(f"PIN for {filter_phone(phone)} reset to {DEFAULT_PIN}. They'll be asked to choose their own PIN "
-          "when they sign in. Their other devices are signed out.", "ok")
+    flash(f"PIN for {filter_phone(phone)} reset to {DEFAULT_PIN}, and their code and PIN-try limits are cleared. "
+          "They'll be asked to choose their own PIN when they sign in. Their other devices are signed out.", "ok")
     return redirect(url_for("admin_profile", phone=phone[3:]))
 
 
