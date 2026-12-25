@@ -38,18 +38,18 @@
             <span class="muted">—</span>
           {% endif %}
         </dd>
-        {% if is_guard %}
-        <dt>{{ 'Host' if found.kind == 'visitor' else 'Owner' }}</dt>
+        <dt>{{ 'Host' if found.kind == 'visitor' else 'Name' }}</dt>
         <dd>{{ found.owner_name or '—' }}</dd>
         <dt>Phone</dt>
         <dd>
-          {% if found.phone and phone_visible(found) %}
+          {% if not can_see_phones %}
+            <a href="{{ url_for('resident_login', next=request.full_path) }}">Sign in to see</a>
+          {% elif found.phone and phone_visible(found) %}
             <a href="tel:{{ found.phone | replace(' ', '') }}">{{ found.phone | phone }}</a>
           {% else %}
             <span class="muted">—</span>
           {% endif %}
         </dd>
-        {% endif %}
       </dl>
     </div>
   {% elif partial_matches %}
@@ -70,11 +70,11 @@
               <div class="muted" style="font-size:.85rem;margin-top:.15rem">
                 {% if r.house_number %}
                   {{ r.house_number }}{% if r.house_floor %} · {{ floor_labels.get(r.house_floor, r.house_floor) }} Floor{% endif %}
-                  {% if is_guard and r.owner_name %} · {{ r.owner_name }}{% endif %}
+                  {% if r.owner_name %} · {{ r.owner_name }}{% endif %}
                 {% elif r.unregistered_house %}
                   {%- set parts = r.unregistered_house.split(' ', 1) -%}
                   {{ parts[0] }}{% if parts|length > 1 %} · {{ floor_labels.get(parts[1], parts[1]) }} Floor{% endif %}
-                  {% if is_guard and r.owner_name %} · {{ r.owner_name }}{% endif %}
+                  {% if r.owner_name %} · {{ r.owner_name }}{% endif %}
                   <em style="font-style:normal">· not yet registered</em>
                 {% else %}
                   <em>no house on record</em>

@@ -169,6 +169,8 @@ def inject_role():
         "role": role,
         "is_resident": role == "resident",
         "is_guard": role_at_least("guard"),
+        # Phone numbers on Find: staff, or a resident signed in with their PIN.
+        "can_see_phones": role_at_least("guard") or bool(current_resident_phone()),
         "is_admin": role_at_least("admin"),
         "resident_phone": current_resident_phone(),
     }
@@ -1276,8 +1278,7 @@ def resident_login():
         session.permanent = True
         session["resident_phone"] = phone
         session["resident_pin_ver"] = row["pin_version"]
-        nxt = request.args.get("next", "")
-        return redirect(nxt if nxt.startswith("/me") else url_for("me"))
+        return redirect(_safe_next() or url_for("me"))
     return render_template("me_login.html", phone="")
 
 
