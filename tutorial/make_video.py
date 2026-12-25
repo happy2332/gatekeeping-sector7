@@ -23,6 +23,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -32,6 +33,7 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parent
 CACHE = HERE / "cache" / "tts"
 OUT = HERE / "out"
+HOOK_SECRET = "tutorial-hook-secret"  # local demo server only
 
 # --------------------------------------------------------------------------
 # Visual overlay injected into every page: a fake cursor + click ripple +
@@ -71,6 +73,17 @@ OVERLAY_JS = r"""
     setTimeout(() => r.remove(), 700);
     const c = document.getElementById('__gk_cursor');
     if (c) { c.classList.add('down'); setTimeout(() => c.classList.remove('down'), 150); }
+  };
+  window.__gkSms = (text, ms) => {  // fake Android "new message" banner
+    const b = document.createElement('div');
+    b.style.cssText = 'position:fixed;left:10px;right:10px;top:10px;z-index:2147483645;' +
+      'background:#fff;border-radius:16px;padding:12px 14px;font:15px/1.35 system-ui,sans-serif;' +
+      'box-shadow:0 8px 28px rgba(0,0,0,.35);transform:translateY(-130%);transition:transform .35s';
+    b.innerHTML = '<div style="font-size:12px;color:#6b7280;margin-bottom:3px">💬 Messages · now</div>' +
+      '<div style="font-weight:600;color:#111">' + text + '</div>';
+    document.body.appendChild(b);
+    requestAnimationFrame(() => { b.style.transform = 'translateY(0)'; });
+    setTimeout(() => { b.style.transform = 'translateY(-130%)'; setTimeout(() => b.remove(), 400); }, ms);
   };
   window.__gkHighlight = (sel, ms) => {
     const el = document.querySelector(sel); if (!el) return false;
@@ -119,7 +132,11 @@ def free_port():
 
 def start_server(db_path, port, log_path):
     env = dict(os.environ, GK_DB=str(db_path), ADMIN_PASSWORD="admin",
-               GUARD_PASSWORD="guard", GK_SECRET="tutorial-demo-secret", TZ="Asia/Kolkata")
+               GUARD_PASSWORD="guard", GK_SECRET="tutorial-demo-secret", TZ="Asia/Kolkata",
+               # Code-by-SMS flow: the "phone" is simulated by the sms action, so the
+               # wake-up ping goes to a closed local port.
+               GK_SMS_HOOK_SECRET=HOOK_SECRET, GK_PHONE_WEBHOOK_URL="http://127.0.0.1:9/")
+    env.pop("GK_PIN_REQUEST_NUMBER", None)
     gunicorn = REPO / ".venv" / "bin" / "gunicorn"
     proc = subprocess.Popen(
         [str(gunicorn), "--workers", "1", "--threads", "4",
@@ -176,8 +193,12 @@ def seed(db_path, fixtures):
     for last4 in reserved_last4:
         c.execute("DELETE FROM movements WHERE plate LIKE ?", (f"%{last4}",))
         c.execute("DELETE FROM vehicles WHERE plate LIKE ?", (f"%{last4}",))
+    for part in fixtures.get("reserved_contains", []):  # keep partial searches clean
+        c.execute("DELETE FROM movements WHERE plate LIKE ?", (f"%{part}%",))
+        c.execute("DELETE FROM vehicles WHERE plate LIKE ?", (f"%{part}%",))
     for h in fixtures.get("houses", []):
-        old = c.execute("SELECT id FROM houses WHERE number=? AND floor=?",
+        h.setdefault("floor", None)
+        old = c.execute("SELECT id FROM houses WHERE number=? AND floor IS ?",
                         (h["number"], h["floor"])).fetchone()
         if old:
             c.execute("DELETE FROM movements WHERE house_id=?", (old["id"],))
@@ -199,6 +220,7 @@ class Director:
         self.page, self.base = page, base
         w, h = page.evaluate("[innerWidth, innerHeight]")
         self.x, self.y = w / 2, h * 0.6
+        self.code = ""
 
     def _sync_cursor(self):
         self.page.evaluate(f"window.__gkX={self.x}; window.__gkY={self.y}")
@@ -215,20 +237,20 @@ class Director:
             except Exception:
                 if attempt == 9:
                     raise
-            time.sleep(0.2)
+            self.page.wait_for_timeout(1000 * (0.2))
         tx, ty = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
         steps = 18
         for i in range(1, steps + 1):
             f = i / steps
             f = f * f * (3 - 2 * f)  # smoothstep easing
             self.page.mouse.move(self.x + (tx - self.x) * f, self.y + (ty - self.y) * f)
-            time.sleep(0.025)
+            self.page.wait_for_timeout(1000 * (0.025))
         self.x, self.y = tx, ty
         self._sync_cursor()
 
     def tap(self, locator):
         self.move_to(locator)
-        time.sleep(0.15)
+        self.page.wait_for_timeout(1000 * (0.15))
         self.page.evaluate(f"window.__gkRipple({self.x},{self.y})")
         self.page.mouse.click(self.x, self.y)
 
@@ -244,16 +266,16 @@ class Director:
             p.goto(self.base + arg)
             p.wait_for_load_state("networkidle")
         elif kind == "wait":
-            time.sleep(float(arg))
+            self.page.wait_for_timeout(1000 * (float(arg)))
         elif kind == "click":
             loc = self._loc(arg)
             for _ in range(40):  # buttons may render disabled until async state settles
                 if loc.is_enabled():
                     break
-                time.sleep(0.1)
+                self.page.wait_for_timeout(1000 * (0.1))
             url_before = p.url
             self.tap(loc)
-            time.sleep(0.3)
+            self.page.wait_for_timeout(1000 * (0.3))
             if p.url != url_before:
                 p.wait_for_load_state("networkidle")
                 p.mouse.move(self.x, self.y)  # re-place the overlay cursor on the new page
@@ -262,21 +284,43 @@ class Director:
                     p.wait_for_load_state("networkidle", timeout=3000)
                 except Exception:
                     pass
+        elif kind == "sms":
+            # Play the admin's phone: fetch the queued SMS from the local server
+            # and show it as an incoming-message banner. {code} in later `type`
+            # actions is replaced by the 6 digits.
+            def call(path):
+                req = urllib.request.Request(self.base + path, headers={"X-Hook-Token": HOOK_SECRET})
+                return urllib.request.urlopen(req, timeout=5).read().decode()
+            text, m = "", None
+            for _ in range(30):  # the form POST may still be in flight
+                to = call("/hooks/outbox/next")
+                if to:
+                    text = call("/hooks/outbox/text?to=" + urllib.parse.quote(to.strip()))
+                    m = re.search(r"\d{6}", text)
+                    break
+                p.wait_for_timeout(300)  # not time.sleep: lets the route handler forward the POST
+            if not m:
+                p.screenshot(path=str(OUT / "sms_debug.png"))
+                raise RuntimeError(f"no code queued for the demo phone (got {text!r}); see out/sms_debug.png")
+            self.code = m.group(0)
+            p.evaluate("([t, ms]) => window.__gkSms(t, ms)", [text, int(float(arg) * 1000)])
+            self.page.wait_for_timeout(1000 * (float(arg)))
         elif kind == "type":
             sel, text = arg
+            text = str(text).replace("{code}", self.code)
             loc = self._loc(sel)
             self.tap(loc)
             loc.fill("")
             p.keyboard.type(str(text), delay=140)
-            time.sleep(0.5)  # let live search / lookup respond
+            self.page.wait_for_timeout(1000 * (0.5))  # let live search / lookup respond
         elif kind == "select":
             sel, value = arg
             loc = self._loc(sel)
             self.move_to(loc)
             p.evaluate(f"window.__gkRipple({self.x},{self.y})")
-            time.sleep(0.2)
+            self.page.wait_for_timeout(1000 * (0.2))
             loc.select_option(value)
-            time.sleep(0.5)
+            self.page.wait_for_timeout(1000 * (0.5))
         elif kind == "highlight":
             loc = self._loc(arg)
             self.move_to(loc)
@@ -286,7 +330,7 @@ class Director:
                 p.evaluate("window.scrollTo({top: 0, behavior: 'smooth'})")
             else:
                 p.evaluate("s => document.querySelector(s)?.scrollIntoView({behavior:'smooth', block:'center'})", arg)
-            time.sleep(0.9)
+            self.page.wait_for_timeout(1000 * (0.9))
         else:
             raise ValueError(f"unknown action {kind!r}")
 
@@ -312,7 +356,12 @@ def record(board, audio, base, raw_dir, headed):
         )
 
         def force_phone_viewport(route):
-            resp = route.fetch()
+            # max_redirects=0: hand 302s to the browser so its URL follows the
+            # redirect (forms without action= post back to the current URL).
+            resp = route.fetch(max_redirects=0)
+            if not 200 <= resp.status < 300:
+                route.fulfill(response=resp)
+                return
             body = resp.text()
             if "text/html" in resp.headers.get("content-type", ""):
                 body = re.sub(r'(<meta name="viewport" content=")[^"]*"',
@@ -321,11 +370,20 @@ def record(board, audio, base, raw_dir, headed):
 
         ctx.route(lambda url: "/static/" not in url, force_phone_viewport)
         ctx.add_init_script(OVERLAY_JS)
+        # Pages reached through a redirect skip the route handler, so also fix
+        # the viewport meta the moment the parser inserts it.
+        ctx.add_init_script("""(() => {
+          const fix = () => { const m = document.querySelector('meta[name=viewport]');
+            if (m && m.content !== 'width=%d') { m.content = 'width=%d'; } return !!m; };
+          if (fix()) return;
+          const ob = new MutationObserver(() => { if (fix()) ob.disconnect(); });
+          ob.observe(document, {childList: true, subtree: true});
+        })();""" % (vp["width"], vp["width"]))
         page = ctx.new_page()
         t0 = time.monotonic()
         page.goto(base + board.get("start_url", "/"))
         page.wait_for_load_state("networkidle")
-        time.sleep(0.4)
+        page.wait_for_timeout(1000 * (0.4))
         trim = time.monotonic() - t0  # cut the blank pre-load frames
 
         d = Director(page, base)
@@ -335,20 +393,25 @@ def record(board, audio, base, raw_dir, headed):
             start = time.monotonic()
             if timing == "after":
                 timeline.append((i, start - t0 - trim))
-                time.sleep(dur)
+                page.wait_for_timeout(1000 * (dur))
                 for a in step.get("do", []):
                     d.run(a)
             else:
                 timeline.append((i, start - t0 - trim))
                 for a in step.get("do", []):
-                    d.run(a)
+                    try:
+                        d.run(a)
+                    except Exception:
+                        page.screenshot(path=str(OUT / "fail_debug.png"))
+                        print(f"  failed in step {i + 1} on {page.url}; see out/fail_debug.png")
+                        raise
                 remaining = dur - (time.monotonic() - start)
                 if remaining > 0:
-                    time.sleep(remaining)
-            time.sleep(float(step.get("pause", 0.6)))
+                    page.wait_for_timeout(1000 * (remaining))
+            page.wait_for_timeout(1000 * (float(step.get("pause", 0.6))))
             print(f"  step {i + 1:2d}/{len(board['steps'])} @ {timeline[-1][1]:6.2f}s "
                   f"(narration {dur:.1f}s)")
-        time.sleep(1.0)
+        page.wait_for_timeout(1000 * (1.0))
         video = page.video
         ctx.close()
         browser.close()
@@ -408,6 +471,8 @@ def main():
     ap.add_argument("--engine", default="generative", choices=["generative", "neural", "standard"])
     ap.add_argument("--profile", default=None, help="AWS profile for Polly (default chain if unset)")
     ap.add_argument("--headed", action="store_true", help="show the browser while recording")
+    ap.add_argument("--dry", action="store_true",
+                    help="no TTS: 2.5s per step, keep only the silent recording (checks the actions)")
     args = ap.parse_args()
 
     board = yaml.safe_load(Path(args.storyboard).read_text(encoding="utf-8"))
@@ -417,7 +482,10 @@ def main():
     print(f"[1/4] TTS ({args.voice}/{args.engine})")
     audio = []
     for step in board["steps"]:
-        audio.append(tts(step["say"], args.voice, args.engine, args.profile) if step.get("say") else None)
+        if args.dry:
+            audio.append((None, 2.5) if step.get("say") else None)
+        else:
+            audio.append(tts(step["say"], args.voice, args.engine, args.profile) if step.get("say") else None)
     total = sum(a[1] for a in audio if a)
     print(f"      {sum(1 for a in audio if a)} clips, {total:.1f}s narration")
 
@@ -434,6 +502,11 @@ def main():
         proc.terminate()
         proc.wait(timeout=10)
 
+    if args.dry:
+        shutil.copy(raw, OUT / f"{name}.dry.webm")
+        shutil.rmtree(work, ignore_errors=True)
+        print(f"dry run ok → {OUT / (name + '.dry.webm')}")
+        return
     print("[4/4] mux")
     srt = OUT / f"{name}.srt"
     write_srt(board, audio, timeline, srt)

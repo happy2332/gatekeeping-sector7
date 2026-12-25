@@ -1,0 +1,74 @@
+# Resident tutorial 1 — Find a vehicle (no login).
+# Script: tutorial/narration/video1_find.txt (local only, not in git).
+# Recorded on a throwaway local server with made-up data; phones are fake.
+
+title: Gatekeeper — गाड़ी कैसे खोजें
+output: resident_find
+viewport: {width: 390, height: 844}
+start_url: /
+
+fixtures:
+  houses:
+    - {number: "629", owner: "Happy Mittal",  phone: "9810000629", plates: ["HR26FM8872"]}
+    - {number: "644", floor: ground, owner: "Rakesh Chopra", phone: "9810000644", plates: ["HR26FM8710"]}
+  reserved_contains: ["FM8", "ZZ0000"]   # partial "FM8" lists exactly these two
+
+steps:
+  - say: "नमस्कार! Gatekeeper – Sector 7 Pocket C में आपका स्वागत है।"
+    do:
+      - wait: 0.5
+
+  - say: "इस वीडियो में हम देखेंगे कि किसी भी गाड़ी के नंबर से यह कैसे पता करें कि गाड़ी किसकी है, और किस घर की है। इसके लिए लॉगिन करने की ज़रूरत नहीं है।"
+    do:
+      - wait: 1.5
+      - highlight: "input[name=q]"
+
+  - say: "सबसे ऊपर दिए बॉक्स में गाड़ी का नंबर लिखें। उदाहरण के लिए, एच आर छब्बीस, एफ एम, आठ आठ सात दो।"
+    do:
+      - wait: 1.5
+      - type: ["input[name=q]", "hr26 fm 8872"]
+
+  - say: "छोटे-बड़े अक्षर, या बीच में स्पेस से, कोई फ़र्क नहीं पड़ता। अब Search दबाएं।"
+    do:
+      - wait: 3.2
+      - click: "button:has-text('Search')"
+
+  - say: "यहाँ गाड़ी के मालिक का नाम, घर का नंबर, और फ़ोन नंबर दिख जाता है।"
+    do:
+      - highlight: ".house-info"
+
+  - say: "ज़रूरत हो, तो फ़ोन नंबर पर टैप करके सीधे कॉल कर सकते हैं।"
+    do:
+      - highlight: ".house-info a[href^='tel:']"
+
+  - say: "अगर आपको पूरा नंबर याद नहीं है, तो नंबर का कुछ हिस्सा लिखें। जैसे, एफ एम आठ।"
+    do:
+      - wait: 2.0
+      - type: ["input[name=q]", "FM8"]
+
+  - say: "अब Search दबाएं। मिलती-जुलती सभी गाड़ियों की लिस्ट, मालिक के नाम के साथ, आ जाएगी।"
+    do:
+      - click: "button:has-text('Search')"
+      - wait: 0.8
+      - highlight: "section.card ul"
+
+  - say: "जिस गाड़ी की जानकारी चाहिए, उस पर टैप करें।"
+    do:
+      - wait: 1.0
+      - click: "section.card ul a[href*='HR26FM8710']"
+      - wait: 0.6
+      - highlight: ".house-info"
+
+  - say: "अगर कोई गाड़ी रजिस्टर नहीं है, तो यह संदेश दिखेगा।"
+    do:
+      - type: ["input[name=q]", "HR26ZZ0000"]
+      - click: "button:has-text('Search')"
+
+  - say: "अपनी गाड़ी जोड़ने के लिए My profile में जाएं। इसके बारे में हमारा अगला वीडियो देखें।"
+    do:
+      - highlight: "section.card a[href='/me']"
+
+  - say: "धन्यवाद! Gatekeeper – Sector 7 Pocket C."
+    do:
+      - scroll: top
+    pause: 1.2
