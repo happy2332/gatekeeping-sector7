@@ -52,12 +52,12 @@ steps:
       - type: ["input[name=code]", "{code}"]
       - click: "button[value=verify]"
 
-  - say: "अब अपना चार अंकों का PIN चुनें और उसे दोबारा लिखें। बहुत आसान PIN, जैसे एक दो तीन चार, स्वीकार नहीं किया जाएगा।"
+  - say: "अब अपना चार अंकों का PIN चुनें और उसे दोबारा लिखें।"
     do:
       - type: ["input[name=pin]", "4826"]
       - type: ["input[name=pin2]", "4826"]
 
-  - say: "Save PIN दबाते ही आप लॉगिन हो जाएँगे और इस फ़ोन पर अगले नब्बे दिनों तक लॉगिन रहेंगे।"
+  - say: "Save PIN दबाते ही आप लॉगिन हो जाएँगे और इस phone पर अगले नब्बे दिनों तक लॉगिन रहेंगे।"
     do:
       - click: "button:has-text('Save PIN')"
 

@@ -387,6 +387,7 @@ def record(board, audio, base, raw_dir, headed):
         trim = time.monotonic() - t0  # cut the blank pre-load frames
 
         d = Director(page, base)
+        busy = []
         for i, step in enumerate(board["steps"]):
             dur = audio[i][1] if audio[i] else 0.0
             timing = step.get("timing", "during")
@@ -396,6 +397,7 @@ def record(board, audio, base, raw_dir, headed):
                 page.wait_for_timeout(1000 * (dur))
                 for a in step.get("do", []):
                     d.run(a)
+                busy.append(time.monotonic() - start)
             else:
                 timeline.append((i, start - t0 - trim))
                 for a in step.get("do", []):
@@ -405,6 +407,7 @@ def record(board, audio, base, raw_dir, headed):
                         page.screenshot(path=str(OUT / "fail_debug.png"))
                         print(f"  failed in step {i + 1} on {page.url}; see out/fail_debug.png")
                         raise
+                busy.append(time.monotonic() - start)  # how long the screen actions took
                 remaining = dur - (time.monotonic() - start)
                 if remaining > 0:
                     page.wait_for_timeout(1000 * (remaining))
@@ -415,7 +418,7 @@ def record(board, audio, base, raw_dir, headed):
         video = page.video
         ctx.close()
         browser.close()
-        return Path(video.path()), trim, timeline
+        return Path(video.path()), trim, timeline, busy
 
 
 # --------------------------------------------------------------------------
@@ -464,6 +467,91 @@ def mux(raw_video, trim, audio, timeline, srt, out_path):
 
 
 # --------------------------------------------------------------------------
+# Per-step screen pieces + stitching
+# --------------------------------------------------------------------------
+# A full render saves out/<name>_parts/NN.mp4: the silent screen recording of
+# step NN, plus manifest.json with how long each step's actions took. To swap a
+# voice clip, `--restitch` re-times only the pieces whose clip length changed
+# (trim the idle end, or hold the last frame) and stitches everything again.
+def _do_hash(step):
+    return hashlib.sha1(json.dumps(step.get("do", []), sort_keys=True).encode()).hexdigest()[:12]
+
+
+def _enc_v():
+    return ["-c:v", "libx264", "-preset", "slow", "-crf", "20", "-pix_fmt", "yuv420p", "-r", "30"]
+
+
+def cut_parts(board, name, raw, trim, timeline, busy):
+    parts = OUT / f"{name}_parts"
+    shutil.rmtree(parts, ignore_errors=True)
+    parts.mkdir(parents=True)
+    raw_len = probe_duration(raw)
+    starts = [off + trim for _, off in timeline] + [raw_len]
+    steps = []
+    for k, (i, _) in enumerate(timeline):
+        a, b = starts[k], starts[k + 1]
+        piece = parts / f"{i + 1:02d}.mp4"
+        subprocess.run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", str(raw),
+                        "-ss", f"{a:.3f}", "-t", f"{b - a:.3f}", "-an", *_enc_v(), str(piece)], check=True)
+        step = board["steps"][i]
+        steps.append({"piece": piece.name, "length": probe_duration(piece), "busy": busy[k],
+                      "pause": float(step.get("pause", 0.6)), "timing": step.get("timing", "during"),
+                      "do_hash": _do_hash(step)})
+    (parts / "manifest.json").write_text(json.dumps({"steps": steps}, indent=1))
+
+
+def stitch(board, name, audio):
+    parts = OUT / f"{name}_parts"
+    mf = parts / "manifest.json"
+    if not mf.exists():
+        sys.exit(f"no screen pieces in {parts}: run a full render first")
+    steps = json.loads(mf.read_text())["steps"]
+    if len(steps) != len(board["steps"]):
+        sys.exit("the storyboard's steps changed since the recording: run a full render")
+    changed = [k + 1 for k, (m, st) in enumerate(zip(steps, board["steps"])) if m["do_hash"] != _do_hash(st)]
+    if changed:
+        sys.exit(f"screen actions changed in step(s) {changed}: run a full render (no --restitch)")
+    work = parts / "_render"
+    shutil.rmtree(work, ignore_errors=True)
+    work.mkdir()
+    pieces, offsets, t = [], [], 0.0
+    for k, m in enumerate(steps):
+        clip = audio[k]
+        dur = clip[1] if clip else 0.0
+        if m["timing"] == "after":
+            need = m["busy"] + m["pause"]       # busy already includes the narration
+        else:
+            need = max(m["busy"], dur) + m["pause"]
+        if k == len(steps) - 1:
+            need += 1.0                         # short tail at the very end
+        vf = f"tpad=stop_mode=clone:stop_duration={max(0.0, need - m['length']) + 0.1:.3f}"
+        cmd = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", str(parts / m["piece"])]
+        if clip and clip[0]:
+            cmd += ["-i", str(clip[0])]
+            af = ["-filter_complex", f"[1:a]aresample=48000,apad[a]", "-map", "0:v", "-map", "[a]"]
+        else:
+            cmd += ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"]
+            af = ["-map", "0:v", "-map", "1:a"]
+        out_piece = work / m["piece"]
+        subprocess.run(cmd + ["-vf", vf, *af, "-t", f"{need:.3f}", *_enc_v(),
+                              "-c:a", "aac", "-b:a", "160k", "-ac", "2", "-ar", "48000", str(out_piece)], check=True)
+        pieces.append(out_piece)
+        offsets.append((k, t))
+        t += probe_duration(out_piece)
+    lst = work / "list.txt"
+    lst.write_text("".join(f"file '{p.name}'\n" for p in pieces))
+    srt = OUT / f"{name}.srt"
+    write_srt(board, audio, offsets, srt)
+    out = OUT / f"{name}.mp4"
+    subprocess.run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-f", "concat", "-safe", "0",
+                    "-i", str(lst), "-i", str(srt), "-map", "0:v", "-map", "0:a", "-map", "1:s",
+                    "-c:v", "copy", "-c:a", "copy", "-c:s", "mov_text", "-metadata:s:s:0", "language=hin",
+                    "-movflags", "+faststart", str(out)], check=True)
+    shutil.rmtree(work, ignore_errors=True)
+    return out
+
+
+# --------------------------------------------------------------------------
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("storyboard")
@@ -473,6 +561,9 @@ def main():
     ap.add_argument("--headed", action="store_true", help="show the browser while recording")
     ap.add_argument("--dry", action="store_true",
                     help="no TTS: 2.5s per step, keep only the silent recording (checks the actions)")
+    ap.add_argument("--restitch", action="store_true",
+                    help="no re-recording: re-time the saved screen pieces to the current voice clips "
+                         "(use after replacing audio/<video>/NN.mp3)")
     args = ap.parse_args()
 
     board = yaml.safe_load(Path(args.storyboard).read_text(encoding="utf-8"))
@@ -497,6 +588,10 @@ def main():
             audio.append(tts(step["say"], args.voice, args.engine, args.profile) if step.get("say") else None)
     total = sum(a[1] for a in audio if a)
     print(f"      {sum(1 for a in audio if a)} clips, {total:.1f}s narration")
+    if args.restitch:
+        out = stitch(board, name, audio)
+        print(f"done (re-stitched, no re-recording) → {out}  ({probe_duration(out):.1f}s)")
+        return
 
     work = Path(tempfile.mkdtemp(prefix="gk_tutorial_"))
     db = work / "demo.db"
@@ -506,7 +601,7 @@ def main():
         assert base.startswith("http://127.0.0.1:"), "refusing to record against a non-local server"
         seed(db, board.get("fixtures", {}))
         print(f"[3/4] recording {base}")
-        raw, trim, timeline = record(board, audio, base, work / "raw", args.headed)
+        raw, trim, timeline, busy = record(board, audio, base, work / "raw", args.headed)
     finally:
         proc.terminate()
         proc.wait(timeout=10)
@@ -516,13 +611,11 @@ def main():
         shutil.rmtree(work, ignore_errors=True)
         print(f"dry run ok → {OUT / (name + '.dry.webm')}")
         return
-    print("[4/4] mux")
-    srt = OUT / f"{name}.srt"
-    write_srt(board, audio, timeline, srt)
-    out = OUT / f"{name}.mp4"
-    mux(raw, trim, audio, timeline, srt, out)
+    print("[4/4] cut into one screen piece per step, then stitch")
+    cut_parts(board, name, raw, trim, timeline, busy)
     shutil.copy(raw, OUT / f"{name}.raw.webm")
     shutil.rmtree(work, ignore_errors=True)
+    out = stitch(board, name, audio)
     print(f"done → {out}  ({probe_duration(out):.1f}s)")
 
 
