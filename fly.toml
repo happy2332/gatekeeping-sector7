@@ -6,6 +6,8 @@ primary_region = "bom"
 
 [env]
   GK_DB = "/data/gatekeeping.db"
+  GK_COOKIE_SECURE = "1"
+  GK_PUBLIC_URL = "https://gatekeeping-sector7.fly.dev"
 
 [http_service]
   internal_port = 8080

@@ -53,7 +53,7 @@
             <td data-label="Owner">{{ r.house_owner or '—' }}</td>
             <td data-label="Phone" class="muted">
               {% if show_phone %}
-                <a href="tel:{{ r.house_phone | replace(' ', '') }}">{{ r.house_phone }}</a>
+                <a href="tel:{{ r.house_phone | replace(' ', '') }}">{{ r.house_phone | phone }}</a>
               {% elif r.house_phone %}
                 <span class="muted">hidden</span>
               {% else %}

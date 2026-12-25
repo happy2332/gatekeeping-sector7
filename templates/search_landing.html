@@ -4,7 +4,7 @@
 <section class="card">
   <h1>Find a vehicle</h1>
   <p class="muted" style="margin:.2rem 0 .8rem">
-    Enter the full vehicle number to see who it belongs to.
+    Enter a vehicle number to see which house it belongs to and whether it's inside.
     Spaces and case don't matter.
   </p>
   <form method="get" class="row" style="margin:.4rem 0 .4rem">
@@ -38,16 +38,18 @@
             <span class="muted">—</span>
           {% endif %}
         </dd>
+        {% if is_guard %}
         <dt>{{ 'Host' if found.kind == 'visitor' else 'Owner' }}</dt>
         <dd>{{ found.owner_name or '—' }}</dd>
         <dt>Phone</dt>
         <dd>
           {% if found.phone and phone_visible(found) %}
-            <a href="tel:{{ found.phone | replace(' ', '') }}">{{ found.phone }}</a>
+            <a href="tel:{{ found.phone | replace(' ', '') }}">{{ found.phone | phone }}</a>
           {% else %}
             <span class="muted">—</span>
           {% endif %}
         </dd>
+        {% endif %}
       </dl>
     </div>
   {% elif partial_matches %}
@@ -68,11 +70,11 @@
               <div class="muted" style="font-size:.85rem;margin-top:.15rem">
                 {% if r.house_number %}
                   {{ r.house_number }}{% if r.house_floor %} · {{ floor_labels.get(r.house_floor, r.house_floor) }} Floor{% endif %}
-                  {% if r.owner_name %} · {{ r.owner_name }}{% endif %}
+                  {% if is_guard and r.owner_name %} · {{ r.owner_name }}{% endif %}
                 {% elif r.unregistered_house %}
                   {%- set parts = r.unregistered_house.split(' ', 1) -%}
                   {{ parts[0] }}{% if parts|length > 1 %} · {{ floor_labels.get(parts[1], parts[1]) }} Floor{% endif %}
-                  {% if r.owner_name %} · {{ r.owner_name }}{% endif %}
+                  {% if is_guard and r.owner_name %} · {{ r.owner_name }}{% endif %}
                   <em style="font-style:normal">· not yet registered</em>
                 {% else %}
                   <em>no house on record</em>
@@ -88,7 +90,7 @@
       <p style="margin:0;color:#991b1b">
         No vehicle found with number "<strong>{{ q }}</strong>".
         Double-check the number, or
-        <a href="{{ url_for('vehicle_new') }}">register it now</a>.
+        <a href="{{ url_for('me') }}">register it from My profile</a>.
       </p>
     </div>
   {% endif %}

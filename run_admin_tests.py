@@ -102,13 +102,19 @@ check("/admin without login redirects", status in (301, 302) and "/login" in (lo
 status, _, _ = get("/login")
 check("/login renders", status == 200)
 
-# Resident (no login) can ONLY hit /, /vehicles/new, /api/houses/lookup,
-# and /api/vehicles/search. Everything else (/log, /vehicles list, /inside,
-# /gate) redirects them to login.
+# Anonymous visitors can only use the public Find page (/) and the resident
+# My profile sign-in. Staff pages and the JSON APIs (which return owner names
+# and phones) redirect to login.
 status, _, _ = get("/")
-check("resident: GET / works without login", status == 200)
-status, _, _ = get("/vehicles/new")
-check("resident: GET /vehicles/new works without login", status == 200)
+check("anon: GET / works without login", status == 200)
+for path in ["/vehicles/new", "/api/houses/lookup?number=101&floor=ground",
+             "/api/vehicles/search?q=1234", "/api/house/1", "/api/recent-movements"]:
+    status, _, loc = get(path)
+    check(f"anon: GET {path.split('?')[0]} redirects to login",
+          status in (301, 302) and "/login" in (loc or ""), f"status={status} loc={loc}")
+status, _, loc = get("/me")
+check("anon: GET /me redirects to resident sign-in",
+      status in (301, 302) and "/me/login" in (loc or ""), f"status={status} loc={loc}")
 status, _, loc = get("/log")
 check("resident: GET /log redirects (admin-only)",
       status in (301, 302) and "/login" in (loc or ""))

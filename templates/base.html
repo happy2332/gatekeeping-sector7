@@ -12,7 +12,8 @@
     <a href="{{ url_for('index') }}" class="brand">Gatekeeper · Sector 7 Pocket C</a>
     <nav>
       <a href="{{ url_for('index') }}">Find</a>
-      <a href="{{ url_for('vehicle_new') }}">Add</a>
+      <a href="{{ url_for('me') }}">My profile</a>
+      {% if is_guard %}<a href="{{ url_for('vehicle_new') }}">Add</a>{% endif %}
       {% if is_guard %}<a href="{{ url_for('gate') }}">Gate</a>{% endif %}
       {% if is_admin %}
         <a href="{{ url_for('inside_view') }}">Inside</a>
@@ -24,8 +25,8 @@
         <form method="post" action="{{ url_for('logout') }}" style="display:inline">
           <button class="link" style="color:#d1d5db">log out</button>
         </form>
-      {% else %}
-        <a href="{{ url_for('login') }}">Sign in</a>
+      {% elif not resident_phone %}
+        <a href="{{ url_for('login') }}">Staff</a>
       {% endif %}
     </nav>
   </header>

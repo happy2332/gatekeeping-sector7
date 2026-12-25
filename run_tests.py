@@ -139,8 +139,8 @@ _, body, _ = post("/houses/new", {
 check("phone missing on new house rejected", "phone number is required" in body.lower())
 
 # Boundary cases — 100 and 999 OK
-post("/houses/new", {"number": "100", "floor": "first",  "owner_name": "Low",  "phone": "1000000001", "plate": "B100AAA"})
-post("/houses/new", {"number": "999", "floor": "fourth", "owner_name": "High", "phone": "1000000999", "plate": "B999AAA"})
+post("/houses/new", {"number": "100", "floor": "first",  "owner_name": "Low",  "phone": "9100000001", "plate": "B100AAA"})
+post("/houses/new", {"number": "999", "floor": "fourth", "owner_name": "High", "phone": "9100000999", "plate": "B999AAA"})
 html = get_vehicles_html()
 check("boundary 100 First saved", "100" in html and "Low" in html)
 check("boundary 999 Fourth saved", "999" in html and "High" in html)
@@ -150,7 +150,7 @@ for i, fl in enumerate(["ground", "first", "second", "third", "fourth"]):
     n = 200 + i
     post("/houses/new", {
         "number": str(n), "floor": fl,
-        "owner_name": f"O{n}", "phone": f"9000{n:04d}",
+        "owner_name": f"O{n}", "phone": f"900000{n:04d}",
         "plate": f"FL{n}",
     })
 html = get_vehicles_html()

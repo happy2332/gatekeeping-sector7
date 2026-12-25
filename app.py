@@ -1,14 +1,20 @@
 import csv
+import hashlib
+import hmac
+import json
 import io
 import os
+import re
 import secrets
 import sqlite3
+import urllib.parse
 from datetime import datetime, timedelta, timezone
 from functools import wraps
 from flask import (
     Flask, Response, g, render_template, request, redirect, session,
     url_for, jsonify, flash,
 )
+from werkzeug.security import check_password_hash, generate_password_hash
 
 IST = timezone(timedelta(hours=5, minutes=30))
 
@@ -30,6 +36,37 @@ app = Flask(__name__)
 app.secret_key = os.environ.get("GK_SECRET") or secrets.token_hex(16)
 ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "admin")
 GUARD_PASSWORD = os.environ.get("GUARD_PASSWORD", "guard")
+
+# Session cookie hardening. GK_COOKIE_SECURE=1 on Fly (HTTPS); left off for
+# plain-http local dev so the cookie still works on 127.0.0.1.
+app.config.update(
+    SESSION_COOKIE_HTTPONLY=True,
+    SESSION_COOKIE_SAMESITE="Lax",
+    SESSION_COOKIE_SECURE=os.environ.get("GK_COOKIE_SECURE", "").lower() in ("1", "true", "yes"),
+)
+
+# ---- Resident profiles: phone number + PIN ---------------------------------
+# A profile is a phone number; it owns every house whose `phone` matches.
+# First-time (and forgotten) PINs: the resident sends a short request code by
+# WhatsApp/SMS *from their own phone* to PIN_REQUEST_NUMBER; the admin checks
+# the sender matches and taps Approve; the resident's browser then sets a PIN.
+# PIN_REQUEST_NUMBER is digits with country code (e.g. 9198XXXXXXXX). Unset =
+# PIN requests switched off (fail closed). Kept out of the repo on purpose.
+PIN_REQUEST_NUMBER = re.sub(r"\D", "", os.environ.get("GK_PIN_REQUEST_NUMBER", ""))
+RESIDENT_SESSION_DAYS = 90
+app.permanent_session_lifetime = timedelta(days=RESIDENT_SESSION_DAYS)
+PIN_MAX_FAILS = 5                     # wrong PINs in a row before a 15-minute lock
+PIN_LOCK_MINUTES = 15
+PIN_MAX_FAILS_PER_DAY = 10            # 4-digit PINs: cap guesses at 10/day → 24h lock
+PIN_REQUEST_TTL_HOURS = 24            # pending/approved requests expire after this
+PIN_REQUESTS_PER_PHONE_PER_DAY = 3
+PIN_REQUESTS_PER_IP_PER_DAY = 10
+# Auto-approval from the admin's Android phone: the "Incoming SMS to URL
+# forwarder" app (F-Droid: tech.bogomolov.incomingsmsgateway) POSTs each
+# matching SMS to /hooks/sms, signed with HMAC-SHA256 of the raw body in the
+# X-Signature header (lowercase hex). Unset secret = endpoint off.
+SMS_HOOK_SECRET = os.environ.get("GK_SMS_HOOK_SECRET", "")
+SMS_HOOK_MAX_AGE_HOURS = 24           # ignore forwarded SMS older than this (replays)
 
 # Feature flag: when False, the per-house "Hide phone from residents" toggle
 # is hidden from forms and ignored on save, and every role sees every phone
@@ -56,6 +93,31 @@ def validate_house_number(raw):
 def validate_floor(raw):
     s = (raw or "").strip().lower()
     return s if s in ALL_FLOORS else None
+
+
+def normalize_phone(raw):
+    """Indian mobile → '+91XXXXXXXXXX', else None. Accepts '98100 00512',
+    '+91-98100-00512', '09810000512', '919810000512'."""
+    d = re.sub(r"\D", "", raw or "")
+    if len(d) == 12 and d.startswith("91"):
+        d = d[2:]
+    elif len(d) == 11 and d.startswith("0"):
+        d = d[1:]
+    if len(d) == 10 and d[0] in "6789":
+        return "+91" + d
+    return None
+
+
+PHONE_ERROR = "Enter a valid 10-digit mobile number"
+
+
+@app.template_filter("phone")
+def filter_phone(value):
+    """'+919810000512' → '+91 98100 00512'; anything else unchanged."""
+    v = value or ""
+    if re.fullmatch(r"\+91\d{10}", v):
+        return f"+91 {v[3:8]} {v[8:]}"
+    return v
 
 
 def current_role():
@@ -93,6 +155,7 @@ def inject_role():
         "is_resident": role == "resident",
         "is_guard": role_at_least("guard"),
         "is_admin": role_at_least("admin"),
+        "resident_phone": current_resident_phone(),
     }
 
 
@@ -210,8 +273,53 @@ def init_db():
         CREATE INDEX IF NOT EXISTS idx_movements_ts ON movements(ts DESC);
         CREATE INDEX IF NOT EXISTS idx_movements_plate ON movements(plate);
         CREATE INDEX IF NOT EXISTS idx_vehicles_house ON vehicles(house_id);
+
+        -- One row per resident profile (phone). Created when a PIN is first set.
+        CREATE TABLE IF NOT EXISTS residents (
+            phone TEXT PRIMARY KEY,            -- normalised '+91XXXXXXXXXX'
+            pin_hash TEXT,                     -- werkzeug scrypt hash; NULL = no PIN
+            pin_version TEXT,                  -- rotates on every PIN change → old sessions die
+            failed_attempts INTEGER NOT NULL DEFAULT 0,
+            locked_until TEXT,
+            created_at TEXT NOT NULL,
+            pin_set_at TEXT
+        );
+
+        -- "Send this code from your phone" requests awaiting admin approval.
+        CREATE TABLE IF NOT EXISTS pin_requests (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            phone TEXT NOT NULL,
+            code TEXT NOT NULL,                -- shown to resident and admin, e.g. 4821-7730
+            token_hash TEXT NOT NULL,          -- sha256 of a secret kept in the requester's session
+            status TEXT NOT NULL CHECK(status IN ('pending','approved','rejected','used')),
+            ip TEXT,
+            created_at TEXT NOT NULL,
+            decided_at TEXT,
+            used_at TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_pin_requests_phone ON pin_requests(phone, created_at);
+        CREATE INDEX IF NOT EXISTS idx_pin_requests_code ON pin_requests(code);
+
+        -- Wrong-PIN log for the 24-hour guess cap.
+        CREATE TABLE IF NOT EXISTS pin_failures (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            phone TEXT NOT NULL,
+            ts TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_pin_failures_phone ON pin_failures(phone, ts);
         """
     )
+    # pin_requests columns added after first release.
+    cols = {row[1] for row in db.execute("PRAGMA table_info(pin_requests)").fetchall()}
+    if "decided_by" not in cols:
+        db.execute("ALTER TABLE pin_requests ADD COLUMN decided_by TEXT")   # 'admin' | 'sms-auto'
+    if "sms_mismatch_from" not in cols:
+        db.execute("ALTER TABLE pin_requests ADD COLUMN sms_mismatch_from TEXT")  # SMS came from another number
+    # Normalise legacy house phones so they match resident profiles.
+    for row in db.execute("SELECT id, phone FROM houses").fetchall():
+        norm = normalize_phone(row[1])
+        if norm and norm != row[1]:
+            db.execute("UPDATE houses SET phone = ? WHERE id = ?", (norm, row[0]))
     # Backfill the visitor_house column on older databases.
     cols = {row[1] for row in db.execute("PRAGMA table_info(movements)").fetchall()}
     if "visitor_house" not in cols:
@@ -440,11 +548,13 @@ def vehicles_list():
 
 
 @app.route("/vehicles/new")
+@guard_required
 def vehicle_new():
     return render_template("vehicle_new.html")
 
 
 @app.route("/houses/new", methods=["POST"])
+@guard_required
 def house_create():
     number = validate_house_number(request.form.get("number", ""))
     if number is None:
@@ -539,6 +649,10 @@ def house_create():
     if not phone:
         flash("Phone number is required", "error")
         return redirect(role_home_url())
+    phone = normalize_phone(phone)
+    if not phone:
+        flash(PHONE_ERROR, "error")
+        return redirect(role_home_url())
 
     try:
         cur = db.execute(
@@ -579,6 +693,7 @@ def gate():
 
 
 @app.get("/api/houses/lookup")
+@guard_required
 def api_house_lookup():
     """Used by the resident registration form: as they type the house number
     (and optionally floor), tell them whether it already exists so the form can
@@ -613,6 +728,7 @@ def api_house_lookup():
 
 
 @app.route("/api/vehicles/search")
+@guard_required
 def api_vehicle_search():
     q = normalise_plate(request.args.get("q", ""))
     if len(q) < 2:
@@ -680,6 +796,7 @@ def api_vehicle_search():
 
 
 @app.route("/api/house/<int:house_id>")
+@guard_required
 def api_house(house_id):
     db = get_db()
     house = db.execute("SELECT * FROM houses WHERE id = ?", (house_id,)).fetchone()
@@ -718,6 +835,7 @@ def api_house(house_id):
 
 
 @app.get("/api/recent-movements")
+@guard_required
 def api_recent_movements():
     """Last N movements for the gate-tab live table."""
     try:
@@ -906,6 +1024,499 @@ def log_view():
                            kind_filter=kind_filter, status_filter=status_filter)
 
 
+# ---------------------------------------------------------------------------
+# Resident profiles (phone + PIN)
+# ---------------------------------------------------------------------------
+def _ts_plus(**delta):
+    return (now_ist() + timedelta(**delta)).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _sha256(value):
+    return hashlib.sha256(value.encode()).hexdigest()
+
+
+def client_ip():
+    # Fly's proxy sets Fly-Client-IP; fall back to the socket peer locally.
+    return request.headers.get("Fly-Client-IP") or request.remote_addr or ""
+
+
+def current_resident_phone():
+    """Phone of the signed-in resident, or None. A session is only valid while
+    its pin_version matches the stored one, so resetting a PIN signs out
+    every other device."""
+    if "resident_checked" in g:
+        return g.resident_phone
+    g.resident_checked = True
+    g.resident_phone = None
+    phone = session.get("resident_phone")
+    if phone:
+        row = get_db().execute(
+            "SELECT pin_version FROM residents WHERE phone = ? AND pin_hash IS NOT NULL",
+            (phone,),
+        ).fetchone()
+        if row and secrets.compare_digest(row["pin_version"] or "", session.get("resident_pin_ver", "")):
+            g.resident_phone = phone
+        else:
+            session.pop("resident_phone", None)
+            session.pop("resident_pin_ver", None)
+    return g.resident_phone
+
+
+def resident_required(view):
+    @wraps(view)
+    def wrapped(*args, **kwargs):
+        if not current_resident_phone():
+            return redirect(url_for("resident_login", next=request.path))
+        return view(*args, **kwargs)
+    return wrapped
+
+
+def _owned_house(db, house_id, phone):
+    """Action-level authorisation: the house must belong to this profile."""
+    return db.execute(
+        "SELECT * FROM houses WHERE id = ? AND phone = ?", (house_id, phone)
+    ).fetchone()
+
+
+def _pin_message(code):
+    """Text the resident sends. The link lets the admin open exactly this
+    request from the chat (admin login required to see anything)."""
+    base = (os.environ.get("GK_PUBLIC_URL") or request.url_root).rstrip("/")
+    return f"Gatekeeper PIN request {code}\nAdmin: {base}{url_for('admin_pin_review', code=code)}"
+
+
+def _wa_link(code):
+    return f"https://wa.me/{PIN_REQUEST_NUMBER}?text={urllib.parse.quote(_pin_message(code))}"
+
+
+def _sms_link(code):
+    return f"sms:+{PIN_REQUEST_NUMBER}?body={urllib.parse.quote(_pin_message(code))}"
+
+
+def _session_pin_request(db):
+    """The PIN request this browser created, if its secret token matches."""
+    req_id, token = session.get("pin_req_id"), session.get("pin_req_token")
+    if not req_id or not token:
+        return None
+    row = db.execute("SELECT * FROM pin_requests WHERE id = ?", (req_id,)).fetchone()
+    if not row or not secrets.compare_digest(row["token_hash"], _sha256(token)):
+        return None
+    return row
+
+
+def _pin_request_state(row):
+    """pending | approved | rejected | used | expired"""
+    if row["status"] in ("rejected", "used"):
+        return row["status"]
+    cutoff = _ts_plus(hours=-PIN_REQUEST_TTL_HOURS)
+    stamp = row["decided_at"] if row["status"] == "approved" else row["created_at"]
+    if (stamp or "") < cutoff:
+        return "expired"
+    return row["status"]
+
+
+def pending_pin_requests(db):
+    rows = db.execute(
+        "SELECT * FROM pin_requests WHERE status = 'pending' AND created_at >= ? ORDER BY id DESC",
+        (_ts_plus(hours=-PIN_REQUEST_TTL_HOURS),),
+    ).fetchall()
+    out = []
+    for r in rows:
+        houses = db.execute(
+            "SELECT number, floor, owner_name FROM houses WHERE phone = ? ORDER BY number, floor",
+            (r["phone"],),
+        ).fetchall()
+        has_pin = db.execute(
+            "SELECT 1 FROM residents WHERE phone = ? AND pin_hash IS NOT NULL", (r["phone"],)
+        ).fetchone() is not None
+        out.append({"req": r, "houses": houses, "has_pin": has_pin})
+    return out
+
+
+WEAK_PINS = {"1234", "4321", "2580", "0852", "1212", "6969", "1122", "2468", "1357", "0123", "9876"}
+
+
+def _pin_problem(pin, pin2):
+    if not re.fullmatch(r"\d{4}", pin or ""):
+        return "PIN must be exactly 4 digits"
+    if pin != pin2:
+        return "The two PINs don't match"
+    if pin in WEAK_PINS or len(set(pin)) == 1:
+        return "That PIN is too easy to guess — pick another"
+    return None
+
+
+@app.route("/me")
+@resident_required
+def me():
+    db = get_db()
+    phone = current_resident_phone()
+    houses = db.execute(
+        "SELECT * FROM houses WHERE phone = ? ORDER BY number, floor", (phone,)
+    ).fetchall()
+    vehicles = {}
+    for h in houses:
+        vehicles[h["id"]] = db.execute(
+            "SELECT id, plate FROM vehicles WHERE house_id = ? ORDER BY plate", (h["id"],)
+        ).fetchall()
+    return render_template("me.html", phone=phone, houses=houses, vehicles=vehicles)
+
+
+@app.route("/me/login", methods=["GET", "POST"])
+def resident_login():
+    if current_resident_phone():
+        return redirect(url_for("me"))
+    if request.method == "POST":
+        phone = normalize_phone(request.form.get("phone", ""))
+        pin = request.form.get("pin", "")
+        db = get_db()
+        row = db.execute("SELECT * FROM residents WHERE phone = ?", (phone,)).fetchone() if phone else None
+        now = now_ist_str()
+        if row and row["locked_until"] and row["locked_until"] > now:
+            until = _parse_ts(row["locked_until"]).strftime("%I:%M %p").lstrip("0")
+            flash(f"Too many wrong PINs. Try again after {until}.", "error")
+            return render_template("me_login.html", phone=request.form.get("phone", ""))
+        if not row or not row["pin_hash"]:
+            # Same work + same message whether or not the phone exists.
+            check_password_hash(generate_password_hash("x"), pin)
+            flash("Phone number or PIN is wrong. New here or forgot your PIN? Use “Get my PIN”.", "error")
+            return render_template("me_login.html", phone=request.form.get("phone", ""))
+        if not check_password_hash(row["pin_hash"], pin):
+            fails = row["failed_attempts"] + 1
+            db.execute("INSERT INTO pin_failures (phone, ts) VALUES (?, ?)", (phone, now))
+            today = db.execute("SELECT COUNT(*) c FROM pin_failures WHERE phone = ? AND ts >= ?",
+                               (phone, _ts_plus(days=-1))).fetchone()["c"]
+            if today >= PIN_MAX_FAILS_PER_DAY:
+                db.execute("UPDATE residents SET failed_attempts = 0, locked_until = ? WHERE phone = ?",
+                           (_ts_plus(days=1), phone))
+            elif fails >= PIN_MAX_FAILS:
+                db.execute("UPDATE residents SET failed_attempts = 0, locked_until = ? WHERE phone = ?",
+                           (_ts_plus(minutes=PIN_LOCK_MINUTES), phone))
+            else:
+                db.execute("UPDATE residents SET failed_attempts = ? WHERE phone = ?", (fails, phone))
+            db.commit()
+            flash("Phone number or PIN is wrong. New here or forgot your PIN? Use “Get my PIN”.", "error")
+            return render_template("me_login.html", phone=request.form.get("phone", ""))
+        db.execute("UPDATE residents SET failed_attempts = 0, locked_until = NULL WHERE phone = ?", (phone,))
+        db.commit()
+        session.permanent = True
+        session["resident_phone"] = phone
+        session["resident_pin_ver"] = row["pin_version"]
+        nxt = request.args.get("next", "")
+        return redirect(nxt if nxt.startswith("/me") else url_for("me"))
+    return render_template("me_login.html", phone="")
+
+
+@app.post("/me/logout")
+def resident_logout():
+    session.pop("resident_phone", None)
+    session.pop("resident_pin_ver", None)
+    flash("Signed out", "ok")
+    return redirect(url_for("index"))
+
+
+@app.route("/me/pin-request", methods=["GET", "POST"])
+def pin_request_new():
+    enabled = bool(PIN_REQUEST_NUMBER)
+    if request.method == "POST":
+        if not enabled:
+            flash("PIN requests aren't switched on yet. Please contact the admin.", "error")
+            return redirect(url_for("pin_request_new"))
+        phone = normalize_phone(request.form.get("phone", ""))
+        if not phone:
+            flash(PHONE_ERROR, "error")
+            return render_template("me_pin_request.html", enabled=enabled, phone=request.form.get("phone", ""))
+        db = get_db()
+        day_ago = _ts_plus(days=-1)
+        n_phone = db.execute("SELECT COUNT(*) c FROM pin_requests WHERE phone = ? AND created_at >= ?",
+                             (phone, day_ago)).fetchone()["c"]
+        n_ip = db.execute("SELECT COUNT(*) c FROM pin_requests WHERE ip = ? AND created_at >= ?",
+                          (client_ip(), day_ago)).fetchone()["c"]
+        if n_phone >= PIN_REQUESTS_PER_PHONE_PER_DAY or n_ip >= PIN_REQUESTS_PER_IP_PER_DAY:
+            flash("Too many PIN requests today. Please try again tomorrow.", "error")
+            return render_template("me_pin_request.html", enabled=enabled, phone=request.form.get("phone", ""))
+        code = f"{secrets.randbelow(10**4):04d}-{secrets.randbelow(10**4):04d}"
+        token = secrets.token_urlsafe(32)
+        cur = db.execute(
+            "INSERT INTO pin_requests (phone, code, token_hash, status, ip, created_at) "
+            "VALUES (?, ?, ?, 'pending', ?, ?)",
+            (phone, code, _sha256(token), client_ip(), now_ist_str()),
+        )
+        db.commit()
+        session["pin_req_id"] = cur.lastrowid
+        session["pin_req_token"] = token
+        return redirect(url_for("pin_request_wait"))
+    return render_template("me_pin_request.html", enabled=enabled, phone="")
+
+
+@app.route("/me/pin-request/wait")
+def pin_request_wait():
+    row = _session_pin_request(get_db())
+    if not row:
+        return redirect(url_for("pin_request_new"))
+    state = _pin_request_state(row)
+    if state == "approved":
+        return redirect(url_for("set_pin"))
+    return render_template("me_pin_wait.html", req=row, state=state,
+                           wa_link=_wa_link(row["code"]), sms_link=_sms_link(row["code"]),
+                           admin_number=PIN_REQUEST_NUMBER)
+
+
+@app.get("/me/pin-request/status")
+def pin_request_status():
+    row = _session_pin_request(get_db())
+    return jsonify({"state": _pin_request_state(row) if row else "none"})
+
+
+@app.route("/me/set-pin", methods=["GET", "POST"])
+def set_pin():
+    db = get_db()
+    row = _session_pin_request(db)
+    if not row or _pin_request_state(row) != "approved":
+        flash("Your PIN request isn't approved yet (or has expired).", "error")
+        return redirect(url_for("pin_request_wait") if row else url_for("pin_request_new"))
+    if request.method == "POST":
+        pin, pin2 = request.form.get("pin", ""), request.form.get("pin2", "")
+        problem = _pin_problem(pin, pin2)
+        if problem:
+            flash(problem, "error")
+            return render_template("me_set_pin.html", phone=row["phone"])
+        now, version = now_ist_str(), secrets.token_hex(8)
+        db.execute(
+            """INSERT INTO residents (phone, pin_hash, pin_version, failed_attempts, locked_until, created_at, pin_set_at)
+               VALUES (?, ?, ?, 0, NULL, ?, ?)
+               ON CONFLICT(phone) DO UPDATE SET pin_hash = excluded.pin_hash,
+                   pin_version = excluded.pin_version, failed_attempts = 0,
+                   locked_until = NULL, pin_set_at = excluded.pin_set_at""",
+            (row["phone"], generate_password_hash(pin), version, now, now),
+        )
+        db.execute("UPDATE pin_requests SET status = 'used', used_at = ? WHERE id = ?", (now, row["id"]))
+        db.execute("DELETE FROM pin_failures WHERE phone = ?", (row["phone"],))
+        db.commit()
+        session.pop("pin_req_id", None)
+        session.pop("pin_req_token", None)
+        session.permanent = True
+        session["resident_phone"] = row["phone"]
+        session["resident_pin_ver"] = version
+        flash("PIN set. You're signed in on this phone for 90 days.", "ok")
+        return redirect(url_for("me"))
+    return render_template("me_set_pin.html", phone=row["phone"])
+
+
+def _clean_plates(raw_list):
+    out = []
+    for raw in raw_list:
+        norm = normalise_plate(raw)
+        if norm and norm not in out:
+            out.append(norm)
+    return out
+
+
+def _plate_conflicts(db, plates):
+    msgs = []
+    for p in plates:
+        r = db.execute(
+            "SELECT h.number, h.floor FROM vehicles v JOIN houses h ON h.id = v.house_id "
+            "WHERE UPPER(v.plate) = ?", (p,)).fetchone()
+        if r:
+            msgs.append(f"{p} is already registered to house {r['number']} "
+                        f"({FLOOR_LABELS.get(r['floor'], r['floor'])} Floor)")
+    return msgs
+
+
+@app.post("/me/houses")
+@resident_required
+def me_house_create():
+    db, phone = get_db(), current_resident_phone()
+    number = validate_house_number(request.form.get("number", ""))
+    floor = validate_floor(request.form.get("floor", ""))
+    owner = request.form.get("owner_name", "").strip()
+    plates = _clean_plates(request.form.getlist("plate"))
+    if number is None:
+        flash(f"House number must be between {HOUSE_NUMBER_MIN} and {HOUSE_NUMBER_MAX}", "error")
+    elif floor is None:
+        flash("Please pick a floor", "error")
+    elif not plates:
+        flash("Add at least one vehicle number", "error")
+    elif conflicts := _plate_conflicts(db, plates):
+        flash("; ".join(conflicts), "error")
+    else:
+        unit = db.execute("SELECT * FROM houses WHERE number = ? AND floor = ?", (number, floor)).fetchone()
+        label = f"{number} ({FLOOR_LABELS[floor]} Floor)"
+        if unit and unit["phone"] != phone:
+            flash(f"House {label} is registered to a different phone number. "
+                  "Please contact the admin if this is your house.", "error")
+        elif unit:
+            for p in plates:
+                db.execute("INSERT INTO vehicles (house_id, plate) VALUES (?, ?)", (unit["id"], p))
+            db.commit()
+            flash(f"Added {len(plates)} vehicle(s) to house {label}", "ok")
+        elif not owner:
+            flash("Owner name is required", "error")
+        else:
+            hid = db.execute("INSERT INTO houses (number, owner_name, phone, floor) VALUES (?, ?, ?, ?)",
+                             (number, owner, phone, floor)).lastrowid
+            for p in plates:
+                db.execute("INSERT INTO vehicles (house_id, plate) VALUES (?, ?)", (hid, p))
+            db.commit()
+            flash(f"Registered house {label}", "ok")
+    return redirect(url_for("me"))
+
+
+@app.post("/me/houses/<int:house_id>/owner")
+@resident_required
+def me_house_owner(house_id):
+    db = get_db()
+    house = _owned_house(db, house_id, current_resident_phone())
+    owner = request.form.get("owner_name", "").strip()
+    if not house:
+        flash("House not found", "error")
+    elif not owner:
+        flash("Owner name is required", "error")
+    else:
+        db.execute("UPDATE houses SET owner_name = ? WHERE id = ?", (owner, house_id))
+        db.commit()
+        flash(f"Updated owner name for house {house['number']}", "ok")
+    return redirect(url_for("me"))
+
+
+@app.post("/me/houses/<int:house_id>/vehicles")
+@resident_required
+def me_vehicle_add(house_id):
+    db = get_db()
+    house = _owned_house(db, house_id, current_resident_phone())
+    plates = _clean_plates([request.form.get("plate", "")])
+    if not house:
+        flash("House not found", "error")
+    elif not plates:
+        flash("Enter a vehicle number", "error")
+    elif conflicts := _plate_conflicts(db, plates):
+        flash("; ".join(conflicts), "error")
+    else:
+        db.execute("INSERT INTO vehicles (house_id, plate) VALUES (?, ?)", (house_id, plates[0]))
+        db.commit()
+        flash(f"Added {plates[0]} to house {house['number']}", "ok")
+    return redirect(url_for("me"))
+
+
+@app.post("/me/vehicles/<int:vehicle_id>/delete")
+@resident_required
+def me_vehicle_delete(vehicle_id):
+    db = get_db()
+    row = db.execute(
+        "SELECT v.plate, h.id AS house_id, h.number FROM vehicles v JOIN houses h ON h.id = v.house_id "
+        "WHERE v.id = ? AND h.phone = ?", (vehicle_id, current_resident_phone())).fetchone()
+    if not row:
+        flash("Vehicle not found", "error")
+        return redirect(url_for("me"))
+    db.execute("DELETE FROM vehicles WHERE id = ?", (vehicle_id,))
+    left = db.execute("SELECT COUNT(*) c FROM vehicles WHERE house_id = ?", (row["house_id"],)).fetchone()["c"]
+    if left == 0:  # vehicle-centric model: a house exists only while it has vehicles
+        db.execute("DELETE FROM houses WHERE id = ?", (row["house_id"],))
+        flash(f"Removed {row['plate']}. House {row['number']} had no other vehicles, so it was removed too.", "ok")
+    else:
+        flash(f"Removed {row['plate']} from house {row['number']}", "ok")
+    db.commit()
+    return redirect(url_for("me"))
+
+
+@app.post("/admin/pin-requests/<int:req_id>/<action>")
+@admin_required
+def admin_pin_request(req_id, action):
+    if action not in ("approve", "reject"):
+        return redirect(url_for("admin"))
+    db = get_db()
+    row = db.execute("SELECT * FROM pin_requests WHERE id = ?", (req_id,)).fetchone()
+    if not row or _pin_request_state(row) != "pending":
+        flash("That request is no longer pending", "error")
+        return redirect(url_for("admin"))
+    if action == "approve":
+        # The admin types the last 4 digits of the number the WhatsApp/SMS
+        # actually came from; the app does the comparison, not the admin's eye.
+        typed = re.sub(r"\D", "", request.form.get("sender_last4", ""))
+        back = url_for("admin_pin_review", code=row["code"])
+        if len(typed) != 4:
+            flash("Type the last 4 digits of the number the message came from", "error")
+            return redirect(back)
+        if typed != row["phone"][-4:]:
+            flash(f"Doesn't match: the message came from a number ending {typed}, but this request "
+                  f"is for {filter_phone(row['phone'])}. Do not approve — tap Reject.", "error")
+            return redirect(back)
+    db.execute("UPDATE pin_requests SET status = ?, decided_at = ?, decided_by = 'admin' WHERE id = ?",
+               ("approved" if action == "approve" else "rejected", now_ist_str(), req_id))
+    db.commit()
+    flash(f"{'Approved' if action == 'approve' else 'Rejected'} PIN request {row['code']} "
+          f"for {filter_phone(row['phone'])}", "ok")
+    return redirect(url_for("admin"))
+
+
+@app.route("/admin/pin/<code>")
+@admin_required
+def admin_pin_review(code):
+    """Opened from the link inside the resident's WhatsApp/SMS."""
+    db = get_db()
+    row = db.execute("SELECT * FROM pin_requests WHERE code = ? ORDER BY id DESC LIMIT 1",
+                     (code,)).fetchone()
+    item = None
+    if row:
+        houses = db.execute("SELECT number, floor FROM houses WHERE phone = ? ORDER BY number, floor",
+                            (row["phone"],)).fetchall()
+        has_pin = db.execute("SELECT 1 FROM residents WHERE phone = ? AND pin_hash IS NOT NULL",
+                             (row["phone"],)).fetchone() is not None
+        item = {"req": row, "houses": houses, "has_pin": has_pin, "state": _pin_request_state(row)}
+    return render_template("admin_pin_review.html", item=item, code=code)
+
+
+PIN_CODE_RE = re.compile(r"Gatekeeper PIN request\s+(\d{4}-\d{4})")
+
+
+@app.post("/hooks/sms")
+def sms_hook():
+    """Forwarded SMS from the admin's phone. Approves a pending PIN request only
+    when the SMS sender (set by the phone network) is the requested number."""
+    if not SMS_HOOK_SECRET:
+        return jsonify({"error": "disabled"}), 404
+    raw = request.get_data()  # exact bytes the phone signed
+    expected = hmac.new(SMS_HOOK_SECRET.encode(), raw, hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(expected, request.headers.get("X-Signature", "").strip().lower()):
+        return jsonify({"error": "bad signature"}), 401
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return jsonify({"result": "ignored", "why": "not json"}), 200
+    # Ignore stale deliveries (the app retries; a captured request can't be replayed later).
+    stamp = data.get("receivedStamp")
+    if isinstance(stamp, (int, float)):
+        age_h = (datetime.now(timezone.utc).timestamp() * 1000 - stamp) / 3_600_000
+        if age_h > SMS_HOOK_MAX_AGE_HOURS:
+            return jsonify({"result": "ignored", "why": "too old"}), 200
+    m = PIN_CODE_RE.search(str(data.get("text", "")))
+    if not m:
+        return jsonify({"result": "ignored", "why": "no code"}), 200
+    db = get_db()
+    row = db.execute("SELECT * FROM pin_requests WHERE code = ? ORDER BY id DESC LIMIT 1",
+                     (m.group(1),)).fetchone()
+    if not row or _pin_request_state(row) != "pending":
+        return jsonify({"result": "ignored", "why": "no pending request"}), 200
+    sender = normalize_phone(str(data.get("from", "")))
+    if sender and sender == row["phone"]:
+        db.execute("UPDATE pin_requests SET status = 'approved', decided_at = ?, decided_by = 'sms-auto' "
+                   "WHERE id = ?", (now_ist_str(), row["id"]))
+        db.commit()
+        return jsonify({"result": "approved"}), 200
+    # Wrong sender: never approve. Flag it so the admin sees it and rejects.
+    db.execute("UPDATE pin_requests SET sms_mismatch_from = ? WHERE id = ?",
+               (sender or str(data.get("from", ""))[:40], row["id"]))
+    db.commit()
+    return jsonify({"result": "flagged"}), 200
+
+
+def _safe_next():
+    """Only same-site paths: '/gate' yes, '//evil.com' or 'https://…' no."""
+    nxt = request.args.get("next", "")
+    return nxt if nxt.startswith("/") and not nxt.startswith("//") and "\\" not in nxt else None
+
+
 @app.route("/login", methods=["GET", "POST"])
 def login():
     if request.method == "POST":
@@ -913,11 +1524,11 @@ def login():
         if secrets.compare_digest(password, ADMIN_PASSWORD):
             session["role"] = "admin"
             flash("Logged in as admin", "ok")
-            return redirect(request.args.get("next") or url_for("admin"))
+            return redirect(_safe_next() or url_for("admin"))
         if secrets.compare_digest(password, GUARD_PASSWORD):
             session["role"] = "guard"
             flash("Logged in as guard", "ok")
-            return redirect(request.args.get("next") or url_for("gate"))
+            return redirect(_safe_next() or url_for("gate"))
         flash("Incorrect password", "error")
     return render_template("login.html")
 
@@ -956,7 +1567,9 @@ def admin():
             """
         ).fetchone()["c"],
     }
-    return render_template("admin.html", stats=stats)
+    return render_template("admin.html", stats=stats,
+                           pin_requests=pending_pin_requests(db),
+                           pin_request_number=PIN_REQUEST_NUMBER)
 
 
 @app.route("/admin/vehicles/<int:vehicle_id>/edit", methods=["GET", "POST"])
@@ -993,6 +1606,10 @@ def admin_edit_vehicle(vehicle_id):
             return redirect(url_for("admin_edit_vehicle", vehicle_id=vehicle_id))
         if not new_phone:
             flash("Phone number is required", "error")
+            return redirect(url_for("admin_edit_vehicle", vehicle_id=vehicle_id))
+        new_phone = normalize_phone(new_phone)
+        if not new_phone:
+            flash(PHONE_ERROR, "error")
             return redirect(url_for("admin_edit_vehicle", vehicle_id=vehicle_id))
         if new_number is None:
             flash(f"House number must be between {HOUSE_NUMBER_MIN} and {HOUSE_NUMBER_MAX}", "error")
@@ -1204,4 +1821,8 @@ init_db()
 
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 5057))
-    app.run(host="0.0.0.0", port=port, debug=True)
+    # Loopback by default: Flask's debugger allows code execution, so never
+    # expose it to the LAN. To test from a phone on your Wi-Fi, set
+    # GK_HOST=0.0.0.0 deliberately (and keep GK_DEBUG off).
+    app.run(host=os.environ.get("GK_HOST", "127.0.0.1"), port=port,
+            debug=os.environ.get("GK_DEBUG", "").lower() in ("1", "true", "yes"))

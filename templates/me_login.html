@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block title %}My profile — sign in{% endblock %}
+{% block content %}
+<section class="card" style="max-width:420px;margin:1rem auto">
+  <h1>My profile</h1>
+  <p class="muted">Sign in with your mobile number and PIN to see and edit your house and vehicles.</p>
+  <form method="post" class="grid">
+    <label class="field">
+      <span>Mobile number</span>
+      <input name="phone" type="tel" inputmode="tel" placeholder="e.g. 98100 00512" value="{{ phone }}" required autocomplete="tel">
+    </label>
+    <label class="field">
+      <span>PIN</span>
+      <input name="pin" type="password" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" placeholder="4 digits" required autocomplete="current-password">
+    </label>
+    <button class="btn">Sign in</button>
+  </form>
+  <p style="margin-top:1rem">
+    New here, or forgot your PIN?
+    <a href="{{ url_for('pin_request_new') }}"><strong>Get my PIN</strong></a>
+  </p>
+</section>
+{% endblock %}

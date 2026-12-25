@@ -36,7 +36,7 @@
           <td data-label="Owner">{{ v.owner_name }}</td>
           <td data-label="Phone" class="muted">
             {% if v.phone and phone_visible(v) %}
-              <a href="tel:{{ v.phone | replace(' ', '') }}">{{ v.phone }}</a>
+              <a href="tel:{{ v.phone | replace(' ', '') }}">{{ v.phone | phone }}</a>
             {% elif v.phone %}
               <span class="muted">hidden</span>
             {% endif %}

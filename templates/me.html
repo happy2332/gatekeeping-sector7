@@ -1,0 +1,72 @@
+{% extends "base.html" %}
+{% block title %}My profile{% endblock %}
+{% block content %}
+<section class="card">
+  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:.5rem">
+    <h1 style="margin:0">My profile</h1>
+    <form method="post" action="{{ url_for('resident_logout') }}"><button class="link">sign out</button></form>
+  </div>
+  <p class="muted" style="margin:.3rem 0 0">Signed in as <strong>{{ phone | phone }}</strong></p>
+</section>
+
+{% for h in houses %}
+<section class="card">
+  <h2 style="margin:0 0 .5rem">House {{ h.number }} · {{ floor_labels[h.floor] }} Floor</h2>
+  <form method="post" action="{{ url_for('me_house_owner', house_id=h.id) }}" class="row" style="align-items:end">
+    <label class="field" style="flex:1">
+      <span>Owner name</span>
+      <input name="owner_name" value="{{ h.owner_name }}" required>
+    </label>
+    <button class="btn" style="flex:0 0 auto">Save</button>
+  </form>
+
+  <h3 style="margin:.9rem 0 .3rem;font-size:1rem">Vehicles</h3>
+  <ul style="list-style:none;padding:0;margin:0">
+    {% for v in vehicles[h.id] %}
+      <li style="display:flex;justify-content:space-between;align-items:center;padding:.45rem 0;border-bottom:1px solid var(--line)">
+        <strong>{{ v.plate }}</strong>
+        <form method="post" action="{{ url_for('me_vehicle_delete', vehicle_id=v.id) }}"
+              onsubmit="return confirm('Remove {{ v.plate }}?{% if vehicles[h.id]|length == 1 %} This is the last vehicle, so house {{ h.number }} will be removed too.{% endif %}')">
+          <button class="link" style="color:var(--out)">remove</button>
+        </form>
+      </li>
+    {% endfor %}
+  </ul>
+  <form method="post" action="{{ url_for('me_vehicle_add', house_id=h.id) }}" class="row" style="margin-top:.6rem">
+    <input name="plate" placeholder="Add vehicle, e.g. HR26FM8872" autocapitalize="characters" required style="flex:1">
+    <button class="btn btn--in" style="flex:0 0 auto">Add</button>
+  </form>
+</section>
+{% else %}
+<section class="card">
+  <p style="margin:0">No house is registered to {{ phone | phone }} yet. Register yours below.</p>
+</section>
+{% endfor %}
+
+<section class="card">
+  <h2 style="margin:0 0 .5rem">{{ 'Register another house' if houses else 'Register your house' }}</h2>
+  <form method="post" action="{{ url_for('me_house_create') }}" class="grid">
+    <label class="field">
+      <span>House number</span>
+      <input name="number" type="number" inputmode="numeric" min="{{ house_number_min }}" max="{{ house_number_max }}" placeholder="e.g. 633" required>
+    </label>
+    <label class="field">
+      <span>Floor</span>
+      <select name="floor" required>
+        <option value="" disabled selected>Pick a floor</option>
+        {% for key in all_floors %}<option value="{{ key }}">{{ floor_labels[key] }}</option>{% endfor %}
+      </select>
+    </label>
+    <label class="field">
+      <span>Owner name</span>
+      <input name="owner_name" placeholder="e.g. Mukesh Gupta" required>
+    </label>
+    <label class="field">
+      <span>Vehicle number</span>
+      <input name="plate" placeholder="e.g. HR26FM8872" autocapitalize="characters" required>
+    </label>
+    <p class="muted" style="margin:0;font-size:.85rem">Phone for this house: {{ phone | phone }} (your profile).</p>
+    <button class="btn">Register</button>
+  </form>
+</section>
+{% endblock %}

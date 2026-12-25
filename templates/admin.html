@@ -15,6 +15,48 @@
   </ul>
 </section>
 
+<section class="card" id="pin-requests">
+  <h2>PIN requests</h2>
+  {% if not pin_request_number %}
+    <p class="flash flash--error">Switched off: set <code>GK_PIN_REQUEST_NUMBER</code> (your WhatsApp/SMS number) to let residents request a PIN.</p>
+  {% endif %}
+  <p class="muted" style="margin:.2rem 0 .6rem">
+    Easiest: tap the link inside the resident's WhatsApp/SMS — it opens that exact request.
+    To approve you type the last 4 digits of the number the message came from; the app checks it matches.
+  </p>
+  {% for item in pin_requests %}
+    {% set r = item.req %}
+    <div class="card" style="margin:.5rem 0;padding:.7rem .8rem;border:1px solid var(--line)">
+      <div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:.4rem;align-items:baseline">
+        <strong style="font-size:1.1rem">{{ r.phone | phone }}</strong>
+        <span style="font-size:1.1rem;font-weight:700;letter-spacing:.06em">{{ r.code }}</span>
+      </div>
+      <div class="muted" style="font-size:.85rem;margin:.2rem 0 .5rem">
+        Requested {{ r.created_at | as_date }} {{ r.created_at | as_time12 }} ·
+        {% if item.houses %}
+          owns {% for h in item.houses %}{{ h.number }} ({{ floor_labels[h.floor] }}){{ ', ' if not loop.last }}{% endfor %}
+        {% else %}
+          no house registered yet
+        {% endif %}
+        · {{ 'PIN reset (already had a PIN)' if item.has_pin else 'first PIN' }}
+      </div>
+      {% if r.sms_mismatch_from %}
+        <p class="flash flash--error" style="margin:.2rem 0 .5rem">
+          ⚠ The SMS with this code came from <strong>{{ r.sms_mismatch_from | phone }}</strong>, not {{ r.phone | phone }}. Reject this request.
+        </p>
+      {% endif %}
+      <div class="row">
+        <a class="btn btn--in" href="{{ url_for('admin_pin_review', code=r.code) }}" style="text-decoration:none">Review &amp; approve</a>
+        <form method="post" action="{{ url_for('admin_pin_request', req_id=r.id, action='reject') }}">
+          <button class="btn btn--out">Reject</button>
+        </form>
+      </div>
+    </div>
+  {% else %}
+    <p class="muted" style="margin:0">No pending requests.</p>
+  {% endfor %}
+</section>
+
 <section class="card">
   <h2>Export logs</h2>
   <p class="muted">Download every movement log entry as a CSV file.</p>
