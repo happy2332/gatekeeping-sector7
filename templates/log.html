@@ -1,39 +1,39 @@
 {% extends "base.html" %}
-{% block title %}Movement log{% endblock %}
+{% block title %}Log{% endblock %}
 {% block content %}
 <section class="card">
-  <h1>Movement log</h1>
+  <h1>Log <span class="muted" style="font-size:1rem;font-weight:500">· {{ periods[period] }} · {{ rows|length }}{{ '+' if rows|length == 200 }} entries</span></h1>
   <form method="get" class="row" style="margin:.4rem 0 .4rem">
     <input name="q" value="{{ q }}" placeholder="Search by vehicle, house or owner">
     {% if kind_filter %}<input type="hidden" name="kind" value="{{ kind_filter }}">{% endif %}
-    {% if status_filter %}<input type="hidden" name="status" value="{{ status_filter }}">{% endif %}
+    <input type="hidden" name="period" value="{{ period }}">
     <button class="btn" style="flex:0 0 auto">Search</button>
-    {% if q or kind_filter or status_filter %}<a class="btn" style="flex:0 0 auto;background:#6b7280" href="{{ url_for('log_view') }}">Clear</a>{% endif %}
+    {% if q or kind_filter or period != 'today' %}<a class="btn" style="flex:0 0 auto;background:#6b7280" href="{{ url_for('log_view') }}">Clear</a>{% endif %}
   </form>
-  {% macro qs(kind=None, status=None) -%}
+  {% macro qs(kind=None, per=None) -%}
     {%- set parts = [] -%}
-    {%- if q %}{% set _ = parts.append('q=' ~ q) %}{% endif -%}
+    {%- if q %}{% set _ = parts.append('q=' ~ q|urlencode) %}{% endif -%}
     {%- if kind %}{% set _ = parts.append('kind=' ~ kind) %}{% endif -%}
-    {%- if status %}{% set _ = parts.append('status=' ~ status) %}{% endif -%}
+    {%- if per %}{% set _ = parts.append('period=' ~ per) %}{% endif -%}
     {{- ('?' ~ parts|join('&')) if parts else url_for('log_view') -}}
   {%- endmacro %}
   <div class="pills">
-    <span class="label">Type:</span>
-    <a href="{{ qs(status=status_filter) }}" class="{{ 'active' if not kind_filter else '' }}">All</a>
-    <a href="{{ qs(kind='resident', status=status_filter) }}" class="{{ 'active' if kind_filter == 'resident' else '' }}">Resident</a>
-    <a href="{{ qs(kind='visitor',  status=status_filter) }}" class="{{ 'active' if kind_filter == 'visitor'  else '' }}">Visitor</a>
+    <span class="label">When:</span>
+    {% for key, label in periods.items() %}
+      <a href="{{ qs(kind=kind_filter, per=key) }}" class="{{ 'active' if period == key else '' }}">{{ label }}</a>
+    {% endfor %}
   </div>
   <div class="pills">
-    <span class="label">Status:</span>
-    <a href="{{ qs(kind=kind_filter) }}" class="{{ 'active' if not status_filter else '' }}">All</a>
-    <a href="{{ qs(kind=kind_filter, status='in')  }}" class="{{ 'active' if status_filter == 'in'  else '' }}">In</a>
-    <a href="{{ qs(kind=kind_filter, status='out') }}" class="{{ 'active' if status_filter == 'out' else '' }}">Out</a>
+    <span class="label">Type:</span>
+    <a href="{{ qs(per=period) }}" class="{{ 'active' if not kind_filter else '' }}">All</a>
+    <a href="{{ qs(kind='resident', per=period) }}" class="{{ 'active' if kind_filter == 'resident' else '' }}">Resident</a>
+    <a href="{{ qs(kind='visitor',  per=period) }}" class="{{ 'active' if kind_filter == 'visitor'  else '' }}">Visitor</a>
   </div>
   <div class="table-wrap">
   <table class="data sortable">
     <thead><tr>
       <th data-sortable="false">Date</th><th data-sort-key="date">Time</th>
-      <th data-sortable="false">Vehicle</th><th data-sortable="false">Status</th>
+      <th data-sortable="false">Vehicle</th>
       <th data-sortable="false">Type</th><th>House</th>
       <th>Owner</th><th data-sortable="false">Phone</th>
     </tr></thead>
@@ -44,7 +44,6 @@
           <td data-label="Date" class="muted" data-sort-value="{{ r.ts }}">{{ r.ts | as_date }}</td>
           <td data-label="Time" class="muted" data-sort-value="{{ r.ts }}">{{ r.ts | as_time12 }}</td>
           <td data-label="Vehicle"><strong>{{ r.plate }}</strong></td>
-          <td data-label="Status"><span class="badge badge--{{ r.direction }}">{{ r.direction }}</span></td>
           <td data-label="Type"><span class="badge badge--{{ r.kind }}">{{ r.kind }}</span></td>
           <td data-label="House">
             {%- if r.house_id -%}
@@ -65,6 +64,8 @@
             {% endif %}
           </td>
         </tr>
+      {% else %}
+        <tr><td colspan="7" class="muted">No entries {{ 'today' if period == 'today' else 'for this period' }}{% if q %} matching "{{ q }}"{% endif %}.</td></tr>
       {% endfor %}
     </tbody>
   </table>

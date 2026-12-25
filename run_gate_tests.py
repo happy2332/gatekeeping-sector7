@@ -159,8 +159,8 @@ status, body, _ = post("/api/log",
 check("POST /api/log resident IN returns 200", status == 200)
 check("response is {ok: true}", json.loads(body) == {"ok": True})
 
-_, body, _ = get("/inside")
-check("Today page lists DL3CAB1234", "Today's entries" in body and "DL3CAB1234" in body)
+_, body, _ = get("/log")
+check("Log opens on today and lists DL3CAB1234", "· Today ·" in body and "DL3CAB1234" in body)
 check("Today page marks it as resident", re.search(r"DL3CAB1234.*?badge--resident", body, re.S))
 check("Today page shows house 101", re.search(r"DL3CAB1234.*?101", body, re.S))
 
@@ -189,7 +189,7 @@ status, _, _ = post("/api/log", json_body={
 })
 check("POST visitor IN returns 200", status == 200)
 
-_, body, _ = get("/inside")
+_, body, _ = get("/log")
 check("Inside view lists visitor plate", "UP14XY9999" in body)
 check("Inside view shows host house owner in Owner column", "Sharma" in body)
 check("visitor row tagged with badge--visitor",
@@ -202,7 +202,7 @@ status, _, _ = post("/api/log", json_body={
     "house_number": "201", "house_floor": "ground", "phone": "99887 76601",
 })
 check("POST visitor IN by house_number string returns 200", status == 200)
-_, body, _ = get("/inside")
+_, body, _ = get("/log")
 check("visitor by house_number attached to 201",
       re.search(r"MH12AA1111.*?201", body, re.S))
 
@@ -216,7 +216,7 @@ check("invalid visitor phone → 400", status == 400, body)
 status, body, _ = post("/api/log", json_body={
     "plate": "MH12AA2222", "direction": "in", "kind": "visitor", "house_number": "201", "phone": "9988776602"})
 check("floor is optional (house number + phone + vehicle is enough)", status == 200, body)
-_, body, _ = get("/inside")
+_, body, _ = get("/log")
 check("floor-less visitor shows the house number", re.search(r"MH12AA2222.*?201", body, re.S))
 status, body, _ = post("/api/log", json_body={
     "plate": "MH12AA3333", "direction": "in", "kind": "visitor", "house_number": "777", "house_floor": "first",
@@ -320,10 +320,16 @@ c = _sqlite3.connect(os.environ.get("GK_DB", "/tmp/gk_test.db"))
 c.execute("INSERT INTO movements (house_id, plate, kind, direction, ts) "
           "VALUES (?, 'OLD00001', 'visitor', 'in', datetime('now', '+330 minutes', '-2 days'))", (a101,))
 c.commit(); c.close()
-_, body, _ = get("/inside")
-check("Today page leaves out earlier days", "OLD00001" not in body and "DL3CAB1234" in body)
+_, body, _ = get("/log")
+check("Log (today) leaves out earlier days", "OLD00001" not in body and "DL3CAB1234" in body)
+_, body, _ = get("/log?period=7d")
+check("Last 7 days shows them", "OLD00001" in body and "Last 7 days" in body)
+_, body, _ = get("/log?period=all")
+check("All shows them", "OLD00001" in body)
 _, body, _ = get("/log?q=OLD00001")
-check("…but the Log still has them", "OLD00001" in body)
+check("a search looks at all days", "OLD00001" in body)
+_, body, _ = get("/inside")
+check("old Today page goes to the Log", "· Today ·" in body)
 _, body, _ = get("/admin")
 check("admin shows today's check-ins", "check-ins today" in body)
 

@@ -516,46 +516,8 @@ def index():
 @app.route("/inside")
 @admin_required
 def inside_view():
-    db = get_db()
-    q = request.args.get("q", "").strip()
-    kind_filter = request.args.get("kind", "").strip().lower()
-    if kind_filter not in ("resident", "visitor"):
-        kind_filter = ""
-    params = []
-    where_extra = ""
-    if q:
-        like = f"%{q.upper()}%"
-        where_extra = (
-            "AND (UPPER(m.plate) LIKE ?"
-            "  OR UPPER(h.number) LIKE ?"
-            "  OR UPPER(h.owner_name) LIKE ?"
-            "  OR UPPER(m.visitor_name) LIKE ?"
-            "  OR UPPER(m.visitor_house) LIKE ?)"
-        )
-        params = [plate_like(q), like, like, like, like]
-    if kind_filter:
-        where_extra += " AND m.kind = ?"
-        params.append(kind_filter)
-    today = now_ist().strftime("%Y-%m-%d 00:00:00")
-    entries = db.execute(
-        f"""
-        SELECT m.plate, m.kind, m.ts, m.house_id,
-               h.number AS house_number, h.floor AS house_floor,
-               COALESCE(h.owner_name, m.visitor_name) AS house_owner,
-               COALESCE(m.visitor_phone, h.phone) AS house_phone,
-               h.phone_masked AS house_phone_masked,
-               m.visitor_name,
-               m.visitor_house AS unregistered_house
-        FROM movements m
-        LEFT JOIN houses h ON h.id = m.house_id
-        WHERE m.ts >= ? {where_extra}
-        ORDER BY m.id DESC
-        """,
-        [today] + params,
-    ).fetchall()
-    today_total = db.execute("SELECT COUNT(*) c FROM movements WHERE ts >= ?", (today,)).fetchone()["c"]
-    return render_template("inside.html", entries=entries, q=q, kind_filter=kind_filter,
-                           today_total=today_total)
+    """Old 'Today' page: now the Log, which opens on today's entries."""
+    return redirect(url_for("log_view"))
 
 
 @app.route("/vehicles")
@@ -1027,6 +989,18 @@ def api_log():
     return jsonify({"ok": True})
 
 
+LOG_PERIODS = {"today": "Today", "7d": "Last 7 days", "30d": "Last 30 days", "all": "All"}
+
+
+def _log_since(period):
+    if period == "today":
+        return now_ist().strftime("%Y-%m-%d 00:00:00")
+    if period in ("7d", "30d"):
+        days = 7 if period == "7d" else 30
+        return (now_ist() - timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
+    return None
+
+
 @app.route("/log")
 @admin_required
 def log_view():
@@ -1035,11 +1009,16 @@ def log_view():
     kind_filter = request.args.get("kind", "").strip().lower()
     if kind_filter not in ("resident", "visitor"):
         kind_filter = ""
-    status_filter = request.args.get("status", "").strip().lower()
-    if status_filter not in ("in", "out"):
-        status_filter = ""
+    # Period: opens on today; a search with no period picked looks at everything.
+    period = request.args.get("period", "").strip().lower()
+    if period not in LOG_PERIODS:
+        period = "all" if q else "today"
     params = []
     clauses = []
+    since = _log_since(period)
+    if since:
+        clauses.append("m.ts >= ?")
+        params.append(since)
     if q:
         like = f"%{q.upper()}%"
         clauses.append(
@@ -1053,9 +1032,6 @@ def log_view():
     if kind_filter:
         clauses.append("m.kind = ?")
         params.append(kind_filter)
-    if status_filter:
-        clauses.append("m.direction = ?")
-        params.append(status_filter)
     where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
     rows = db.execute(
         f"""
@@ -1071,8 +1047,8 @@ def log_view():
         """,
         params,
     ).fetchall()
-    return render_template("log.html", rows=rows, q=q,
-                           kind_filter=kind_filter, status_filter=status_filter)
+    return render_template("log.html", rows=rows, q=q, kind_filter=kind_filter,
+                           period=period, periods=LOG_PERIODS)
 
 
 # ---------------------------------------------------------------------------
