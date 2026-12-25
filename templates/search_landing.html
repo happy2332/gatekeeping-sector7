@@ -41,9 +41,7 @@
         <dd>{{ found.owner_name or '—' }}</dd>
         <dt>Phone</dt>
         <dd>
-          {% if not can_see_phones %}
-            <a href="{{ url_for('resident_login', next=request.full_path) }}">Sign in to see</a>
-          {% elif found.phone and phone_visible(found) %}
+          {% if found.phone and phone_visible(found) %}
             <a href="tel:{{ found.phone | replace(' ', '') }}">{{ found.phone | phone }}</a>
           {% else %}
             <span class="muted">—</span>

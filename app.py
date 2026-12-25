@@ -169,8 +169,6 @@ def inject_role():
         "role": role,
         "is_resident": role == "resident",
         "is_guard": role_at_least("guard"),
-        # Phone numbers on Find: staff, or a resident signed in with their PIN.
-        "can_see_phones": role_at_least("guard") or bool(current_resident_phone()),
         "is_admin": role_at_least("admin"),
         "resident_phone": current_resident_phone(),
     }
