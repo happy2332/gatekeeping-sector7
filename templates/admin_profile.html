@@ -8,4 +8,21 @@
   {% set cancel_url = url_for('vehicle_new') %}
   {% include "_profile_form.html" %}
 </section>
+
+<section class="card" style="max-width:520px;margin:1rem auto">
+  <h2 style="margin:0 0 .3rem">PIN</h2>
+  <p class="muted" style="margin:0 0 .6rem">
+    {% if not pin_row or not pin_row.pin_hash %}No PIN set yet.
+    {% elif pin_row.pin_default %}Reset to {{ default_pin }}, waiting for them to choose their own.
+    {% elif pin_row.must_reset %}Blocked after 3 wrong PINs.
+    {% else %}PIN is set.{% endif %}
+  </p>
+  <form method="post" action="{{ url_for('admin_reset_pin', phone=phone[3:]) }}"
+        onsubmit="return confirm('Reset the PIN for {{ phone | phone }} to {{ default_pin }}?')">
+    <button class="btn" style="background:#b45309">Reset PIN to {{ default_pin }}</button>
+  </form>
+  <p class="muted" style="margin:.5rem 0 0;font-size:.85rem">
+    They sign in with {{ default_pin }} and must choose a new PIN straight away. Their other devices are signed out.
+  </p>
+</section>
 {% endblock %}

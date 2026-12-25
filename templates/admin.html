@@ -27,6 +27,19 @@
 </section>
 
 <section class="card">
+  <h2>Staff sign-in</h2>
+  <p class="muted" style="margin:0 0 .5rem">
+    3 wrong passwords block that device for 24 hours.
+    {% if blocked_devices %}<strong>{{ blocked_devices }} device{{ '' if blocked_devices == 1 else 's' }} blocked now.</strong>{% else %}No devices blocked.{% endif %}
+  </p>
+  {% if blocked_devices %}
+    <form method="post" action="{{ url_for('admin_clear_staff_blocks') }}">
+      <button class="btn">Unblock all devices</button>
+    </form>
+  {% endif %}
+</section>
+
+<section class="card">
   <h2>Recent phone activity</h2>
   {% if not hook_events %}
     <p class="muted" style="margin:0">Your phone hasn't contacted the site yet.</p>

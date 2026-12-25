@@ -26,6 +26,11 @@
         <button class="btn" name="action" value="send">Send me a code</button>
       {% endif %}
     </form>
+    {% if limit_reached %}
+      {% set contact_lead = "Please contact the admin directly:" %}{% include "_contact_admin.html" %}
+    {% elif sent %}
+      <div class="muted" style="font-size:.9rem">{% set contact_lead = "Having trouble getting the code? Contact the admin:" %}{% include "_contact_admin.html" %}</div>
+    {% endif %}
   {% endif %}
   <p style="margin-top:1rem"><a href="{{ url_for('resident_login') }}">← Back to sign in</a></p>
 </section>

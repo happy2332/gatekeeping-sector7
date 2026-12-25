@@ -40,7 +40,8 @@
     {% include "_profile_form.html" %}
   {% endif %}
 
-  <form method="post" action="{{ url_for('resident_logout') }}" style="margin-top:1rem;text-align:center">
+  <p style="margin-top:1rem;text-align:center"><a href="{{ url_for('change_pin') }}">Change PIN</a></p>
+  <form method="post" action="{{ url_for('resident_logout') }}" style="margin-top:.4rem;text-align:center">
     <button class="link">Sign out</button>
   </form>
 </section>

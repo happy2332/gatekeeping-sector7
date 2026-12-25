@@ -46,6 +46,13 @@
         </dd>
       </dl>
     </div>
+  {% elif too_short %}
+    <div class="card" style="margin-top:.8rem;background:#fffbeb;border:1px solid #fde68a">
+      <p style="margin:0">
+        No vehicle with number "<strong>{{ q }}</strong>". To search part of a number,
+        type at least the last {{ min_digits }} digits, e.g. <strong>8872</strong>.
+      </p>
+    </div>
   {% elif partial_matches %}
     <p class="muted" style="margin:.6rem 0 .4rem">
       No exact match for "<strong>{{ q }}</strong>". {{ partial_matches|length }} partial match{{ '' if partial_matches|length == 1 else 'es' }}:

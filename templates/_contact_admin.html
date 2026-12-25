@@ -1,0 +1,9 @@
+{# "Contact the admin" line. Number comes from the GK_ADMIN_CONTACT / GK_PIN_REQUEST_NUMBER Fly secret. #}
+{% if admin_contact %}
+  <p class="contact-admin" style="margin:.6rem 0 0">
+    {{ contact_lead | default("Need help? Contact the admin:") }}
+    <a href="tel:{{ admin_contact_tel }}"><strong>{{ admin_contact }}</strong></a>
+  </p>
+{% else %}
+  <p class="contact-admin" style="margin:.6rem 0 0">{{ contact_lead | default("Need help?") }} Please contact the admin.</p>
+{% endif %}

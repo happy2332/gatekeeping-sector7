@@ -19,5 +19,8 @@
     New here, or forgot your PIN?
     <a href="{{ url_for('get_pin') }}"><strong>Get my PIN</strong></a>
   </p>
+  {% if reset_needed %}
+    <p><a class="btn" href="{{ url_for('get_pin') }}">Get my PIN</a></p>
+  {% endif %}
 </section>
 {% endblock %}

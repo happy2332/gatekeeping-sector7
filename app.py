@@ -61,9 +61,12 @@ PIN_REQUEST_NUMBER = re.sub(r"\D", "", os.environ.get("GK_PIN_REQUEST_NUMBER", "
 PHONE_WEBHOOK_URL = os.environ.get("GK_PHONE_WEBHOOK_URL", "")
 RESIDENT_SESSION_DAYS = 90
 app.permanent_session_lifetime = timedelta(days=RESIDENT_SESSION_DAYS)
-PIN_MAX_FAILS = 5                     # wrong PINs in a row before a 15-minute lock
-PIN_LOCK_MINUTES = 15
-PIN_MAX_FAILS_PER_DAY = 10            # 4-digit PINs: cap guesses at 10/day → 24h lock
+PIN_MAX_FAILS = 3                     # wrong PINs in a row → PIN must be reset by SMS code (no lock)
+DEFAULT_PIN = "1234"                  # what the admin's "Reset PIN" sets; must be changed at next sign-in
+STAFF_LOGIN_MAX_FAILS = 3             # wrong staff passwords per device (IP) per 24h → "contact the admin"
+FIND_PARTIAL_MIN_DIGITS = 4           # partial Find needs at least the last 4 digits (stops listing everyone)
+# Shown as "contact the admin" when someone is stuck. Fly secret, not in the repo.
+ADMIN_CONTACT = re.sub(r"\D", "", os.environ.get("GK_ADMIN_CONTACT", "")) or PIN_REQUEST_NUMBER
 OTP_TTL_MINUTES = 10
 OTP_MAX_ATTEMPTS = 5                  # wrong guesses before a code is burned
 OTP_COOLDOWN_SECONDS = 60             # one code per number per minute
@@ -163,6 +166,23 @@ def admin_required(view):
     return wrapped
 
 
+CSP = ("default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
+       "img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; "
+       "form-action 'self'; object-src 'none'")
+
+
+@app.after_request
+def security_headers(resp):
+    resp.headers.setdefault("Content-Security-Policy", CSP)
+    resp.headers.setdefault("X-Frame-Options", "DENY")
+    resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+    resp.headers.setdefault("Referrer-Policy", "same-origin")
+    resp.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    if app.config.get("SESSION_COOKIE_SECURE"):
+        resp.headers.setdefault("Strict-Transport-Security", "max-age=31536000")
+    return resp
+
+
 @app.context_processor
 def inject_role():
     role = current_role()
@@ -172,6 +192,8 @@ def inject_role():
         "is_guard": role_at_least("guard"),
         "is_admin": role_at_least("admin"),
         "resident_phone": current_resident_phone(),
+        "admin_contact": filter_phone("+" + ADMIN_CONTACT) if len(ADMIN_CONTACT) == 12 else None,
+        "admin_contact_tel": "+" + ADMIN_CONTACT if len(ADMIN_CONTACT) == 12 else None,
     }
 
 
@@ -371,6 +393,14 @@ def init_db():
             ts TEXT NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_pin_failures_phone ON pin_failures(phone, ts);
+
+        -- Wrong staff (guard/admin) passwords, per device IP, for the 3-tries rule.
+        CREATE TABLE IF NOT EXISTS staff_login_failures (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            ip TEXT NOT NULL,
+            ts TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_staff_fail_ip ON staff_login_failures(ip, ts);
         """
     )
     # otp_codes columns for the phone-sends-the-SMS outbox.
@@ -383,6 +413,15 @@ def init_db():
         norm = normalize_phone(row[1])
         if norm and norm != row[1]:
             db.execute("UPDATE houses SET phone = ? WHERE id = ?", (norm, row[0]))
+    # must_reset = 1 after 3 wrong PINs: the PIN stops working until a new one is
+    # set with an SMS code. Already signed-in devices stay signed in.
+    cols = {row[1] for row in db.execute("PRAGMA table_info(residents)").fetchall()}
+    if "must_reset" not in cols:
+        db.execute("ALTER TABLE residents ADD COLUMN must_reset INTEGER NOT NULL DEFAULT 0")
+    # pin_default = 1 after the admin resets the PIN to DEFAULT_PIN: the next
+    # sign-in goes straight to Change PIN.
+    if "pin_default" not in cols:
+        db.execute("ALTER TABLE residents ADD COLUMN pin_default INTEGER NOT NULL DEFAULT 0")
     # Backfill the visitor_house column on older databases.
     cols = {row[1] for row in db.execute("PRAGMA table_info(movements)").fetchall()}
     if "visitor_house" not in cols:
@@ -409,6 +448,7 @@ def index():
     found = None
     partial_matches = []
     not_found = False
+    too_short = False
 
     if q_norm:
         # 1) Exact match in registered (resident) vehicles.
@@ -458,8 +498,11 @@ def index():
                 (q_norm, q_norm),
             ).fetchone()
 
-        # 3) No exact hit — show partial matches (vehicles + visitor plates).
-        if not found:
+        # 3) No exact hit — show partial matches (vehicles + visitor plates),
+        # but only for at least the last 4 digits, so nobody can list everyone.
+        if not found and len(re.sub(r"\D", "", q_norm)) < FIND_PARTIAL_MIN_DIGITS:
+            too_short = True
+        elif not found:
             like = f"%{q_norm}%"
             # Registered vehicles
             res_rows = db.execute(
@@ -510,6 +553,7 @@ def index():
     return render_template(
         "search_landing.html",
         q=q_raw, found=found, partial_matches=partial_matches, not_found=not_found,
+        too_short=too_short, min_digits=FIND_PARTIAL_MIN_DIGITS,
     )
 
 
@@ -1092,8 +1136,13 @@ def current_resident_phone():
 def resident_required(view):
     @wraps(view)
     def wrapped(*args, **kwargs):
-        if not current_resident_phone():
+        phone = current_resident_phone()
+        if not phone:
             return redirect(url_for("resident_login", next=request.path))
+        if view.__name__ != "change_pin" and get_db().execute(
+                "SELECT pin_default FROM residents WHERE phone = ?", (phone,)).fetchone()["pin_default"]:
+            flash(f"A simple PIN like {DEFAULT_PIN} is not allowed. Please choose your own 4-digit PIN first.", "error")
+            return redirect(url_for("change_pin"))
         return view(*args, **kwargs)
     return wrapped
 
@@ -1101,6 +1150,9 @@ def resident_required(view):
 def _otp_hash(phone, code):
     return hmac.new(app.secret_key.encode(),
                     f"{phone}:{code}".encode(), hashlib.sha256).hexdigest()
+
+
+OTP_LIMIT_MSG = "No more codes can be sent today. Please contact the admin directly."
 
 
 def _issue_otp(db, phone, ip):
@@ -1115,10 +1167,10 @@ def _issue_otp(db, phone, ip):
     n_ip = db.execute("SELECT COUNT(*) c FROM otp_codes WHERE ip = ? AND created_at >= ?",
                       (ip, day_ago)).fetchone()["c"]
     if n_phone >= OTPS_PER_PHONE_PER_DAY or n_ip >= OTPS_PER_IP_PER_DAY:
-        return "Too many codes today. Please try again tomorrow."
+        return OTP_LIMIT_MSG
     n_all = db.execute("SELECT COUNT(*) c FROM otp_codes WHERE created_at >= ?", (day_ago,)).fetchone()["c"]
     if n_all >= OTP_SMS_PER_DAY:
-        return "We can't send more codes today. Please try again tomorrow."
+        return OTP_LIMIT_MSG
     now = now_ist_str()
     code = f"{secrets.randbelow(10**6):06d}"
     # Kept deliberately bare: Indian operators silently block person-to-person
@@ -1196,6 +1248,10 @@ def me():
     return _profile_page(get_db(), current_resident_phone(), request.args.get("edit") == "1")
 
 
+RESET_NEEDED_MSG = ("3 wrong PINs, so this PIN no longer works. "
+                    "Tap “Get my PIN” to get an SMS code and set a new PIN.")
+
+
 @app.route("/me/login", methods=["GET", "POST"])
 def resident_login():
     if current_resident_phone():
@@ -1205,37 +1261,37 @@ def resident_login():
         pin = request.form.get("pin", "")
         db = get_db()
         row = db.execute("SELECT * FROM residents WHERE phone = ?", (phone,)).fetchone() if phone else None
-        now = now_ist_str()
-        if row and row["locked_until"] and row["locked_until"] > now:
-            until = _parse_ts(row["locked_until"]).strftime("%I:%M %p").lstrip("0")
-            flash(f"Too many wrong PINs. Try again after {until}.", "error")
-            return render_template("me_login.html", phone=request.form.get("phone", ""))
+        wrong = "Phone number or PIN is wrong. New here or forgot your PIN? Use “Get my PIN”."
+        if row and row["pin_hash"] and row["must_reset"]:
+            check_password_hash(generate_password_hash("x"), pin)
+            flash(RESET_NEEDED_MSG, "error")
+            return render_template("me_login.html", phone=request.form.get("phone", ""), reset_needed=True)
         if not row or not row["pin_hash"]:
             # Same work + same message whether or not the phone exists.
             check_password_hash(generate_password_hash("x"), pin)
-            flash("Phone number or PIN is wrong. New here or forgot your PIN? Use “Get my PIN”.", "error")
+            flash(wrong, "error")
             return render_template("me_login.html", phone=request.form.get("phone", ""))
         if not check_password_hash(row["pin_hash"], pin):
             fails = row["failed_attempts"] + 1
-            db.execute("INSERT INTO pin_failures (phone, ts) VALUES (?, ?)", (phone, now))
-            today = db.execute("SELECT COUNT(*) c FROM pin_failures WHERE phone = ? AND ts >= ?",
-                               (phone, _ts_plus(days=-1))).fetchone()["c"]
-            if today >= PIN_MAX_FAILS_PER_DAY:
-                db.execute("UPDATE residents SET failed_attempts = 0, locked_until = ? WHERE phone = ?",
-                           (_ts_plus(days=1), phone))
-            elif fails >= PIN_MAX_FAILS:
-                db.execute("UPDATE residents SET failed_attempts = 0, locked_until = ? WHERE phone = ?",
-                           (_ts_plus(minutes=PIN_LOCK_MINUTES), phone))
-            else:
-                db.execute("UPDATE residents SET failed_attempts = ? WHERE phone = ?", (fails, phone))
+            if fails >= PIN_MAX_FAILS:
+                db.execute("UPDATE residents SET failed_attempts = 0, must_reset = 1 WHERE phone = ?", (phone,))
+                db.commit()
+                flash(RESET_NEEDED_MSG, "error")
+                return render_template("me_login.html", phone=request.form.get("phone", ""), reset_needed=True)
+            db.execute("UPDATE residents SET failed_attempts = ? WHERE phone = ?", (fails, phone))
             db.commit()
-            flash("Phone number or PIN is wrong. New here or forgot your PIN? Use “Get my PIN”.", "error")
+            left = PIN_MAX_FAILS - fails
+            flash(f"Wrong PIN. {left} {'try' if left == 1 else 'tries'} left, then you'll need to set a new PIN "
+                  "with an SMS code.", "error")
             return render_template("me_login.html", phone=request.form.get("phone", ""))
-        db.execute("UPDATE residents SET failed_attempts = 0, locked_until = NULL WHERE phone = ?", (phone,))
+        db.execute("UPDATE residents SET failed_attempts = 0 WHERE phone = ?", (phone,))
         db.commit()
         session.permanent = True
         session["resident_phone"] = phone
         session["resident_pin_ver"] = row["pin_version"]
+        if row["pin_default"]:
+            flash(f"A simple PIN like {DEFAULT_PIN} is not allowed. Please choose your own 4-digit PIN now.", "error")
+            return redirect(url_for("change_pin"))
         return redirect(_safe_next() or url_for("me"))
     return render_template("me_login.html", phone="")
 
@@ -1264,7 +1320,8 @@ def get_pin():
                 flash(problem, "error")
             else:
                 flash(f"Code sent by SMS to {filter_phone(phone)}. It can take a minute.", "ok")
-            return render_template("me_get_pin.html", phone=raw_phone, sent=not problem, **ctx)
+            return render_template("me_get_pin.html", phone=raw_phone, sent=not problem,
+                                   limit_reached=problem == OTP_LIMIT_MSG, **ctx)
         code = re.sub(r"\s", "", request.form.get("code", ""))
         if not _check_otp(get_db(), phone, code):
             flash("That code is wrong or has expired. Tap “Send me a code” for a new one.", "error")
@@ -1294,7 +1351,7 @@ def set_pin():
                VALUES (?, ?, ?, 0, NULL, ?, ?)
                ON CONFLICT(phone) DO UPDATE SET pin_hash = excluded.pin_hash,
                    pin_version = excluded.pin_version, failed_attempts = 0,
-                   locked_until = NULL, pin_set_at = excluded.pin_set_at""",
+                   locked_until = NULL, must_reset = 0, pin_default = 0, pin_set_at = excluded.pin_set_at""",
             (phone, generate_password_hash(pin), version, now, now),
         )
         db.execute("DELETE FROM pin_failures WHERE phone = ?", (phone,))
@@ -1307,6 +1364,40 @@ def set_pin():
         flash("PIN set. You're signed in on this phone for 90 days.", "ok")
         return redirect(url_for("me"))
     return render_template("me_set_pin.html", phone=phone)
+
+
+@app.route("/me/change-pin", methods=["GET", "POST"])
+@resident_required
+def change_pin():
+    phone = current_resident_phone()
+    if request.method == "POST":
+        db = get_db()
+        row = db.execute("SELECT * FROM residents WHERE phone = ?", (phone,)).fetchone()
+        if not check_password_hash(row["pin_hash"], request.form.get("current", "")):
+            fails = row["failed_attempts"] + 1
+            if fails >= PIN_MAX_FAILS:
+                db.execute("UPDATE residents SET failed_attempts = 0, must_reset = 1 WHERE phone = ?", (phone,))
+                db.commit()
+                flash("3 wrong PINs. To change it now, use “Get my PIN” to get an SMS code.", "error")
+                return redirect(url_for("get_pin"))
+            db.execute("UPDATE residents SET failed_attempts = ? WHERE phone = ?", (fails, phone))
+            db.commit()
+            left = PIN_MAX_FAILS - fails
+            flash(f"Current PIN is wrong. {left} {'try' if left == 1 else 'tries'} left.", "error")
+            return render_template("me_change_pin.html")
+        problem = _pin_problem(request.form.get("pin", ""), request.form.get("pin2", ""))
+        if problem:
+            flash(problem, "error")
+            return render_template("me_change_pin.html")
+        version = secrets.token_hex(8)
+        db.execute("UPDATE residents SET pin_hash = ?, pin_version = ?, failed_attempts = 0, must_reset = 0, "
+                   "pin_default = 0, pin_set_at = ? WHERE phone = ?",
+                   (generate_password_hash(request.form["pin"]), version, now_ist_str(), phone))
+        db.commit()
+        session["resident_pin_ver"] = version   # stay signed in here; other devices are signed out
+        flash("PIN changed.", "ok")
+        return redirect(url_for("me"))
+    return render_template("me_change_pin.html")
 
 
 def _clean_plates(raw_list):
@@ -1444,7 +1535,32 @@ def admin_profile(phone):
             "SELECT plate FROM vehicles WHERE house_id = ? ORDER BY id", (prof["id"],))] if prof else []
         form = {"owner_name": prof["owner_name"] if prof else "", "number": prof["number"] if prof else "",
                 "floor": (prof["floor"] or "") if prof else "", "plates": plates or [""]}
-    return render_template("admin_profile.html", phone=phone, prof=prof, form=form, conflicts=conflicts)
+    pin_row = db.execute("SELECT pin_hash, pin_default, must_reset FROM residents WHERE phone = ?",
+                         (phone,)).fetchone()
+    return render_template("admin_profile.html", phone=phone, prof=prof, form=form, conflicts=conflicts,
+                           pin_row=pin_row, default_pin=DEFAULT_PIN)
+
+
+@app.post("/admin/profiles/<phone>/reset-pin")
+@admin_required
+def admin_reset_pin(phone):
+    phone = normalize_phone(phone)
+    if not phone:
+        flash(PHONE_ERROR, "error")
+        return redirect(url_for("vehicle_new"))
+    db = get_db()
+    now = now_ist_str()
+    db.execute(
+        """INSERT INTO residents (phone, pin_hash, pin_version, failed_attempts, created_at, pin_set_at, pin_default)
+           VALUES (?, ?, ?, 0, ?, ?, 1)
+           ON CONFLICT(phone) DO UPDATE SET pin_hash = excluded.pin_hash, pin_version = excluded.pin_version,
+               failed_attempts = 0, locked_until = NULL, must_reset = 0, pin_default = 1,
+               pin_set_at = excluded.pin_set_at""",
+        (phone, generate_password_hash(DEFAULT_PIN), secrets.token_hex(8), now, now))
+    db.commit()
+    flash(f"PIN for {filter_phone(phone)} reset to {DEFAULT_PIN}. They'll be asked to choose their own PIN "
+          "when they sign in. Their other devices are signed out.", "ok")
+    return redirect(url_for("admin_profile", phone=phone[3:]))
 
 
 def _hook_authorised():
@@ -1519,10 +1635,24 @@ def _safe_next():
     return nxt if nxt.startswith("/") and not nxt.startswith("//") and "\\" not in nxt else None
 
 
+def _staff_fails(db, ip):
+    return db.execute("SELECT COUNT(*) c FROM staff_login_failures WHERE ip = ? AND ts >= ?",
+                      (ip, _ts_plus(days=-1))).fetchone()["c"]
+
+
 @app.route("/login", methods=["GET", "POST"])
 def login():
+    db, ip = get_db(), client_ip()
+    if _staff_fails(db, ip) >= STAFF_LOGIN_MAX_FAILS:
+        # No more tries from this device for 24 hours, right or wrong.
+        return render_template("login.html", blocked=True)
     if request.method == "POST":
         password = request.form.get("password", "")
+        ok = (secrets.compare_digest(password, ADMIN_PASSWORD) or
+              secrets.compare_digest(password, GUARD_PASSWORD))
+        if ok:
+            db.execute("DELETE FROM staff_login_failures WHERE ip = ?", (ip,))
+            db.commit()
         if secrets.compare_digest(password, ADMIN_PASSWORD):
             session["role"] = "admin"
             flash("Logged in as admin", "ok")
@@ -1531,8 +1661,14 @@ def login():
             session["role"] = "guard"
             flash("Logged in as guard", "ok")
             return redirect(_safe_next() or url_for("gate"))
-        flash("Incorrect password", "error")
-    return render_template("login.html")
+        db.execute("INSERT INTO staff_login_failures (ip, ts) VALUES (?, ?)", (ip, now_ist_str()))
+        db.execute("DELETE FROM staff_login_failures WHERE ts < ?", (_ts_plus(days=-2),))
+        db.commit()
+        left = STAFF_LOGIN_MAX_FAILS - _staff_fails(db, ip)
+        if left <= 0:
+            return render_template("login.html", blocked=True)
+        flash(f"Incorrect password. {left} {'try' if left == 1 else 'tries'} left.", "error")
+    return render_template("login.html", blocked=False)
 
 
 @app.post("/logout")
@@ -1565,7 +1701,10 @@ def admin():
                             (now_ist().strftime("%Y-%m-%d 00:00:00"),)).fetchone()["c"],
     }
     hook_events = db.execute("SELECT * FROM hook_events ORDER BY id DESC LIMIT 8").fetchall()
-    return render_template("admin.html", stats=stats, hook_events=hook_events,
+    blocked_devices = db.execute(
+        "SELECT COUNT(*) c FROM (SELECT ip FROM staff_login_failures WHERE ts >= ? GROUP BY ip HAVING COUNT(*) >= ?)",
+        (_ts_plus(days=-1), STAFF_LOGIN_MAX_FAILS)).fetchone()["c"]
+    return render_template("admin.html", stats=stats, hook_events=hook_events, blocked_devices=blocked_devices,
                            sms_hook_enabled=bool(SMS_HOOK_SECRET),
                            phone_webhook_enabled=bool(PHONE_WEBHOOK_URL))
 
@@ -1708,6 +1847,16 @@ def admin_delete_vehicle(vehicle_id):
     return redirect(url_for("vehicles_list"))
 
 
+@app.post("/admin/staff-blocks/clear")
+@admin_required
+def admin_clear_staff_blocks():
+    db = get_db()
+    db.execute("DELETE FROM staff_login_failures")
+    db.commit()
+    flash("Staff sign-in unblocked on all devices.", "ok")
+    return redirect(url_for("admin"))
+
+
 @app.post("/admin/logs/clear")
 @admin_required
 def admin_clear_logs():
@@ -1742,6 +1891,15 @@ def admin_clear_older():
     return redirect(url_for("admin"))
 
 
+def _csv_safe(value):
+    """Stop spreadsheet apps running typed text as a formula (=, +, -, @, tab, CR).
+    Phone numbers like '+91…' are left alone; they're digits, not formulas."""
+    v = "" if value is None else str(value)
+    if v and v[0] in "=+-@\t\r" and not re.fullmatch(r"\+?\d[\d ]*", v):
+        return "'" + v
+    return v
+
+
 @app.route("/admin/logs/export.csv")
 @admin_required
 def admin_export_csv():
@@ -1760,9 +1918,10 @@ def admin_export_csv():
     w.writerow(["timestamp", "vehicle", "direction", "type",
                 "house", "floor", "visitor_name", "visitor_phone", "note"])
     for r in rows:
-        w.writerow([r["ts"], r["plate"], r["direction"], r["kind"],
-                    r["house_number"] or "", r["floor"] or "",
-                    r["visitor_name"] or "", r["visitor_phone"] or "", r["note"] or ""])
+        w.writerow([_csv_safe(v) for v in (
+            r["ts"], r["plate"], r["direction"], r["kind"],
+            r["house_number"] or "", r["floor"] or "",
+            r["visitor_name"] or "", r["visitor_phone"] or "", r["note"] or "")])
     stamp = now_ist().strftime("%Y%m%d-%H%M%S")
     return Response(
         buf.getvalue(),

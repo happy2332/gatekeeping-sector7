@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block title %}Change PIN{% endblock %}
+{% block content %}
+<section class="card" style="max-width:420px;margin:1rem auto">
+  <h1>Change PIN</h1>
+  <form method="post" class="grid">
+    <label class="field">
+      <span>Current PIN</span>
+      <input name="current" type="password" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" required autocomplete="current-password" autofocus>
+    </label>
+    <label class="field">
+      <span>New PIN</span>
+      <input name="pin" type="password" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" required autocomplete="new-password">
+    </label>
+    <label class="field">
+      <span>Type the new PIN again</span>
+      <input name="pin2" type="password" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" required autocomplete="new-password">
+    </label>
+    <button class="btn">Save new PIN</button>
+  </form>
+  <p class="muted" style="margin-top:.8rem;font-size:.9rem">
+    Other phones signed in to this profile will be signed out.
+    Forgot your current PIN? <a href="{{ url_for('get_pin') }}">Get my PIN</a>
+  </p>
+  <p><a href="{{ url_for('me') }}">← Back to my profile</a></p>
+</section>
+{% endblock %}

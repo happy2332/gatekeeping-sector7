@@ -3,6 +3,12 @@
 {% block content %}
 <section class="card" style="max-width:380px;margin:2rem auto">
   <h1>Staff sign in</h1>
+  {% if blocked %}
+    <div class="flash flash--error">
+      <p style="margin:0">3 wrong passwords on this device, so sign-in is blocked here for 24 hours.</p>
+      {% set contact_lead = "Please contact the admin:" %}{% include "_contact_admin.html" %}
+    </div>
+  {% else %}
   <p class="muted">For the guard and admin. Enter your password.</p>
   <form method="post" class="grid">
     <label class="field">
@@ -11,6 +17,7 @@
     </label>
     <button class="btn">Sign in</button>
   </form>
+  {% endif %}
   <p class="muted" style="margin-top:1rem;font-size:.85rem">
     Resident? Use <a href="{{ url_for('me') }}">My profile</a> instead.
   </p>
