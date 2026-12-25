@@ -15,70 +15,38 @@
   </ul>
 </section>
 
-<section class="card" id="pin-requests">
-  <h2>PIN requests</h2>
-  {% if not pin_request_number %}
-    <p class="flash flash--error">Switched off: set <code>GK_PIN_REQUEST_NUMBER</code> (your SMS number) to let residents request a PIN.</p>
+<section class="card">
+  <h2>Resident PINs</h2>
+  {% if not pin_request_number or not sms_hook_enabled %}
+    <p class="flash flash--error">Switched off: set <code>GK_PIN_REQUEST_NUMBER</code> and <code>GK_SMS_HOOK_SECRET</code>.</p>
   {% endif %}
-  <p class="muted" style="margin:.2rem 0 .6rem">
-    Requests are approved automatically when the SMS reaches your phone from the right number
-    (see Recent SMS forwards). To approve one by hand, tap Review and type the last 4 digits of
-    the number the SMS came from; the app checks it matches.
+  <p class="muted" style="margin:0">
+    Residents SMS <strong>GK PIN</strong> to your phone. MacroDroid forwards it here and texts
+    the one-time code back to the sender. Nothing to approve.
   </p>
-  {% for item in pin_requests %}
-    {% set r = item.req %}
-    <div class="card" style="margin:.5rem 0;padding:.7rem .8rem;border:1px solid var(--line)">
-      <div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:.4rem;align-items:baseline">
-        <strong style="font-size:1.1rem">{{ r.phone | phone }}</strong>
-        <span style="font-size:1.1rem;font-weight:700;letter-spacing:.06em">{{ r.code }}</span>
-      </div>
-      <div class="muted" style="font-size:.85rem;margin:.2rem 0 .5rem">
-        Requested {{ r.created_at | as_date }} {{ r.created_at | as_time12 }} ·
-        {% if item.houses %}
-          owns {% for h in item.houses %}{{ h.number }} ({{ floor_labels[h.floor] }}){{ ', ' if not loop.last }}{% endfor %}
-        {% else %}
-          no house registered yet
-        {% endif %}
-        · {{ 'PIN reset (already had a PIN)' if item.has_pin else 'first PIN' }}
-      </div>
-      {% if r.sms_mismatch_from %}
-        <p class="flash flash--error" style="margin:.2rem 0 .5rem">
-          ⚠ The SMS with this code came from <strong>{{ r.sms_mismatch_from | phone }}</strong>, not {{ r.phone | phone }}. Reject this request.
-        </p>
-      {% endif %}
-      <div class="row">
-        <a class="btn btn--in" href="{{ url_for('admin_pin_review', code=r.code) }}" style="text-decoration:none">Review &amp; approve</a>
-        <form method="post" action="{{ url_for('admin_pin_request', req_id=r.id, action='reject') }}">
-          <button class="btn btn--out">Reject</button>
-        </form>
-      </div>
-    </div>
-  {% else %}
-    <p class="muted" style="margin:0">No pending requests.</p>
-  {% endfor %}
 </section>
 
 <section class="card">
   <h2>Recent SMS forwards</h2>
   {% if not sms_hook_enabled %}
-    <p class="muted" style="margin:0">Switched off: set <code>GK_SMS_HOOK_SECRET</code> to enable automatic approval.</p>
+    <p class="muted" style="margin:0">Switched off: set <code>GK_SMS_HOOK_SECRET</code>.</p>
   {% elif not hook_events %}
-    <p class="muted" style="margin:0">Your phone hasn't forwarded any SMS yet. Send a test PIN request SMS to your number.</p>
+    <p class="muted" style="margin:0">Your phone hasn't forwarded any SMS yet. Send “GK PIN” to your number from another phone to test.</p>
   {% else %}
     <p class="muted" style="margin:0 0 .4rem;font-size:.85rem">Each time MacroDroid on your phone calls the site.</p>
     <ul style="list-style:none;padding:0;margin:0;font-size:.9rem">
       {% for e in hook_events %}
         <li style="padding:.3rem 0;border-bottom:1px solid var(--line)">
           {{ e.ts | as_time12 }} · <strong>{{ e.result }}</strong>
-          {% if e.code %} · code {{ e.code }}{% endif %}
           {% if e.sender_last4 %} · from …{{ e.sender_last4 }}{% endif %}
         </li>
       {% endfor %}
     </ul>
     <p class="muted" style="margin:.4rem 0 0;font-size:.8rem">
+      <strong>code sent</strong> = code returned for MacroDroid to SMS back ·
       <strong>bad signature</strong> = wrong secret in the X-Hook-Token header ·
-      <strong>ignored: no code</strong> = the SMS text didn't reach the site (check the [sms_message] magic text) ·
-      <strong>flagged</strong> = sender didn't match the request (correct for the bad-case test)
+      <strong>ignored: no GK PIN</strong> = the SMS text didn't reach the site, or didn't say GK PIN ·
+      <strong>phone limit</strong> = 3 codes a day per number
     </p>
   {% endif %}
 </section>

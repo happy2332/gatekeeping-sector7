@@ -1,10 +1,10 @@
-"""Resident profile tests: PIN request → admin approval → set PIN → profile,
+"""Resident profile tests: SMS "GK PIN" → one-time code → set PIN → profile,
 plus the abuse cases (someone else's number, other people's houses, guessing
-PINs, stale sessions, open redirects).
+PINs and codes, stale sessions, open redirects).
 
-Needs a fresh server with GK_PIN_REQUEST_NUMBER set, e.g.:
+Needs a fresh server with GK_PIN_REQUEST_NUMBER and GK_SMS_HOOK_SECRET set, e.g.:
   GK_DB=/tmp/gk_test.db PORT=5058 ADMIN_PASSWORD=admin GUARD_PASSWORD=guard \
-  GK_PIN_REQUEST_NUMBER=919999900000 .venv/bin/python app.py
+  GK_PIN_REQUEST_NUMBER=919999900000 GK_SMS_HOOK_SECRET=test-hook-secret .venv/bin/python app.py
 """
 import http.cookiejar
 import json
@@ -65,26 +65,41 @@ def section(t):
     print(f"\n--- {t} ---")
 
 
-def request_pin(c, phone):
-    """Start a PIN request in browser c; return the code shown on screen."""
-    _, body, _, _ = c.post("/me/pin-request", {"phone": phone})
-    m = re.search(r"\b(\d{4}-\d{4})\b", body)
+import hashlib, hmac, sqlite3
+HOOK_SECRET = os.environ.get("GK_SMS_HOOK_SECRET", "test-hook-secret")
+
+
+def hook_raw(raw, token=HOOK_SECRET, sig=None, ctype="application/json"):
+    """POST to /hooks/sms like MacroDroid; returns (status, reply text)."""
+    r = urllib.request.Request(BASE + "/hooks/sms", data=raw, method="POST")
+    r.add_header("Content-Type", ctype)
+    if token is not None:
+        r.add_header("X-Hook-Token", token)
+    if sig is not None:
+        r.add_header("X-Signature", sig)
+    try:
+        with urllib.request.urlopen(r, timeout=10) as resp:
+            return resp.status, resp.read().decode()
+    except urllib.error.HTTPError as e:
+        return e.code, e.read().decode()
+
+
+def sms(sender, text="GK PIN", **kw):
+    return hook_raw(json.dumps({"from": sender, "text": text}).encode(), **kw)
+
+
+def code_in(reply):
+    m = re.search(r"\b(\d{6})\b", reply)
     return m.group(1) if m else None
 
 
-def admin_request_id(admin, code):
-    _, body, _, _ = admin.get("/admin")
-    # find the form whose card contains this code
-    for card in body.split('class="card" style="margin:.5rem 0'):
-        if code in card:
-            m = re.search(r"/admin/pin-requests/(\d+)/reject", card)
-            return m.group(1) if m else None
-    return None
+def get_code(phone):
+    """Resident SMSes GK PIN from `phone`; returns the code texted back."""
+    return code_in(sms(phone)[1])
 
 
-def status(c):
-    _, body, _, _ = c.get("/me/pin-request/status")
-    return json.loads(body)["state"]
+def verify(c, phone, code, follow=True):
+    return c.post("/me/get-pin", {"phone": phone, "code": code}, follow=follow)
 
 
 admin = Client()
@@ -113,37 +128,36 @@ check("anon partial matches hide owner", "DL3CAB4821" in body and "Ramesh Kumar"
 _, body, _, _ = admin.get("/?q=DL3CAB4821")
 check("staff Find still shows owner + phone", "Ramesh Kumar" in body and "+91 98100 00512" in body)
 
+section("GET-PIN PAGE")
+_, body, _, _ = anon.get("/me/get-pin")
+check("shows the number to SMS and the keyword, copyable",
+      "+91 99999 00000" in body and 'data-copy="+919999900000"' in body and 'data-copy="GK PIN"' in body)
+check("no SMS-app button / WhatsApp link", "href=\"sms:" not in body and "wa.me" not in body)
+check("has phone + code form", 'name="code"' in body and 'name="phone"' in body)
+_, body, _, _ = anon.get("/me/login")
+check("sign-in links to Get my PIN", "/me/get-pin" in body)
+for old in ("/me/pin-request", "/me/pin-request/wait", "/admin/pin/1234-5678"):
+    st, _, _, _ = admin.get(old, follow=False)
+    check(f"old route {old} is gone", st == 404, st)
+
 section("FIRST PIN: HAPPY PATH")
 alice = Client()  # owner of 512
-code = request_pin(alice, "9810000512")
-check("request shows an 8-digit code", bool(code), code)
-_, body, _, _ = alice.get("/me/pin-request/wait")
-check("wait page has the SMS link to the admin number", "sms:+919999900000" in body)
-check("no WhatsApp option any more", "wa.me" not in body and "WhatsApp" not in body)
-check("wait page shows copyable 'To' number and exact message",
-      "+91 99999 00000" in body and f"Gatekeeper PIN request {code}" in body and 'data-copy="+919999900000"' in body)
-check("status is pending", status(alice) == "pending")
 st, _, loc, _ = alice.get("/me/set-pin", follow=False)
-check("cannot set PIN before approval", st in (301, 302) and "/me/pin-request/wait" in loc, f"{st} {loc}")
-_, body, _, _ = admin.get("/admin")
-check("admin sees request with phone + code", code in body and "+91 98100 00512" in body)
-check("admin sees which house the phone owns", "512 (Second)" in body)
-check("admin list links to the review page", f"/admin/pin/{code}" in body)
-rid = admin_request_id(admin, code)
-st, _, _, _ = anon.post(f"/admin/pin-requests/{rid}/approve", {}, follow=False)
-check("non-admin cannot approve", st in (301, 302))
-check("still pending after non-admin attempt", status(alice) == "pending")
-st, _, loc, _ = anon.get(f"/admin/pin/{code}", follow=False)
-check("review link needs admin login", st in (301, 302) and "/login" in loc)
-_, body, _, _ = admin.get(f"/admin/pin/{code}")
-check("review page shows the request's phone", "+91 98100 00512" in body and "512 (Second Floor)" in body)
-_, body, _, _ = admin.post(f"/admin/pin-requests/{rid}/approve", {})
-check("approve without sender digits refused", "last 4 digits" in body and status(alice) == "pending")
-_, body, _, _ = admin.post(f"/admin/pin-requests/{rid}/approve", {"sender_last4": "9252"})
-check("approve with mismatched sender refused", "Doesn" in body and "Do not approve" in body)
-check("still pending after mismatch", status(alice) == "pending")
-admin.post(f"/admin/pin-requests/{rid}/approve", {"sender_last4": "0512"})
-check("status approved after admin approves with matching digits", status(alice) == "approved")
+check("cannot set PIN without a verified code", st in (301, 302) and "/me/get-pin" in loc, f"{st} {loc}")
+st, reply = sms("+919810000512", "gk pin")
+code = code_in(reply)
+check("GK PIN (any case) → reply text with a 6-digit code", st == 200 and bool(code) and "Gatekeeper" in reply, reply)
+check("reply doesn't contain the trigger phrase (no SMS loop)", "GK PIN" not in reply.upper())
+_, body, _, _ = verify(alice, "9810000512", "000000" if code != "000000" else "111111")
+check("wrong code refused", "wrong or has expired" in body)
+_, body, _, _ = verify(Client(), "9810000513", code)
+check("code doesn't work for a different number", "wrong or has expired" in body)
+st, _, loc, _ = verify(alice, "98100 00512", code, follow=False)
+check("right code (any phone format) → set PIN", st in (301, 302) and "/me/set-pin" in loc, f"{st} {loc}")
+_, body, _, _ = alice.get("/me/set-pin")
+check("set-PIN page shows the verified number", "+91 98100 00512" in body)
+_, body, _, _ = verify(Client(), "9810000512", code)
+check("code is single-use", "wrong or has expired" in body)
 _, body, _, _ = alice.post("/me/set-pin", {"pin": "482611", "pin2": "482611"})
 check("6-digit PIN rejected (exactly 4)", "exactly 4 digits" in body)
 _, body, _, _ = alice.post("/me/set-pin", {"pin": "1234", "pin2": "1234"})
@@ -155,19 +169,39 @@ check("PIN set → lands on My profile", "/me" in url and "My profile" in body, 
 check("profile shows own house + vehicle", "House 512" in body and "DL3CAB4821" in body)
 check("profile does NOT show neighbour's house", "513" not in body and "HR26FM7305" not in body)
 st, _, _, _ = alice.post("/me/set-pin", {"pin": "5555", "pin2": "5555"}, follow=False)
-check("approved request can't be reused", st in (301, 302))
+check("verification can't be reused to set another PIN", st in (301, 302))
 
 section("SOMEONE ELSE'S NUMBER")
+# Mallory knows Sunita's number but can only SMS from her own phone:
+# the code goes to Mallory's own number and works only for it.
 mallory = Client()
-code_m = request_pin(mallory, "9810000513")  # Sunita's number
-rid_m = admin_request_id(admin, code_m)
-admin.post(f"/admin/pin-requests/{rid_m}/reject", {})
-check("admin rejects → requester sees rejected", status(mallory) == "rejected")
-st, _, loc, _ = mallory.get("/me/set-pin", follow=False)
-check("rejected requester cannot set PIN", st in (301, 302))
-eve = Client()
-st, _, loc, _ = eve.get("/me/set-pin", follow=False)
-check("a different browser can't use someone's approved request", st in (301, 302))
+code_m = get_code("+919810000999")
+_, body, _, _ = verify(mallory, "9810000513", code_m)
+check("own code can't unlock a neighbour's number", "wrong or has expired" in body)
+st, _, _, _ = mallory.get("/me/set-pin", follow=False)
+check("…and gives no set-PIN access", st in (301, 302))
+
+section("CODE GUESSING + EXPIRY")
+code_s = get_code("+919810000513")
+g_client = Client()
+for i in range(5):
+    wrong = f"{(int(code_s) + 1 + i) % 10**6:06d}"
+    verify(g_client, "9810000513", wrong)
+_, body, _, _ = verify(g_client, "9810000513", code_s)
+check("5 wrong guesses burn the code (right one then fails)", "wrong or has expired" in body)
+code_s2 = get_code("+919810000513")
+dbc = sqlite3.connect(os.environ.get("GK_DB", "/tmp/gk_test.db"))
+dbc.execute("UPDATE otp_codes SET expires_at = '2000-01-01 00:00:00' WHERE phone = '+919810000513' AND used_at IS NULL")
+dbc.commit()
+_, body, _, _ = verify(Client(), "9810000513", code_s2)
+check("expired code refused", "wrong or has expired" in body)
+c_old = get_code("+919810000516")
+c_new = get_code("+919810000516")
+_, body, _, _ = verify(Client(), "9810000516", c_old)
+check("asking again replaces the earlier code", "wrong or has expired" in body or c_old == c_new)
+_, _, loc, _ = verify(Client(), "9810000516", c_new, follow=False)
+check("newest code works", "/me/set-pin" in loc, loc)
+dbc.close()
 
 section("PROFILE EDITS + AUTHORISATION")
 _, body, _, _ = alice.get("/me")
@@ -220,10 +254,7 @@ check("already-signed-in device stays signed in during lockout", "House 512" in 
 
 section("PIN RESET SIGNS OUT OLD DEVICES")
 carol = Client()
-code_r = request_pin(carol, "9810000512")
-_, body, _, _ = admin.get("/admin")
-check("admin sees it's a PIN reset", "PIN reset" in body)
-admin.post(f"/admin/pin-requests/{admin_request_id(admin, code_r)}/approve", {"sender_last4": "0512"})
+verify(carol, "9810000512", get_code("+919810000512"))
 carol.post("/me/set-pin", {"pin": "7391", "pin2": "7391"})
 st, _, loc, _ = bob.get("/me", follow=False)
 check("old device signed out after PIN reset", st in (301, 302) and "/me/login" in loc, f"{st} {loc}")
@@ -243,85 +274,48 @@ check("day-long lock (not just 15 min)", locked is not None and locked[:10] != b
       dbc.execute("SELECT julianday(?) - julianday('now', '+330 minutes')", (locked,)).fetchone()[0] > 0.9, locked)
 dbc.close()
 
-section("SMS AUTO-APPROVE HOOK")
-import hashlib, hmac, time
-HOOK_SECRET = os.environ.get("GK_SMS_HOOK_SECRET", "test-hook-secret")
+section("SMS HOOK AUTH + PARSING")
+st, body = sms("+919810000520", token="wrong")
+check("wrong token rejected (401), empty reply", st == 401 and body == "", (st, body))
+st, body = sms("+919810000520", token=None)
+check("no token rejected (401)", st == 401, st)
+raw = json.dumps({"from": "+919810000520", "text": "GK PIN"}).encode()
+st, body = hook_raw(raw, token=None, sig=hmac.new(HOOK_SECRET.encode(), raw, hashlib.sha256).hexdigest())
+check("HMAC signature also accepted", st == 200 and code_in(body), (st, body))
+st, body = hook_raw(raw, token=None, sig="0" * 64)
+check("bad HMAC rejected", st == 401, st)
+# MacroDroid pastes the SMS text as-is, so the JSON can contain a raw newline.
+st, body = hook_raw(b'{"from":"+919810000521","text":"Hi\nGK PIN\nthanks"}')
+check("raw-newline JSON with GK PIN inside works", code_in(body), body)
+form = urllib.parse.urlencode({"from": "09810000522", "text": "Gk Pin"}).encode()
+st, body = hook_raw(form, ctype="application/x-www-form-urlencoded")
+check("form-encoded body, 0-prefixed sender works", code_in(body), body)
+st, body = sms("+919810000523", "hello there")
+check("unrelated SMS: 200 with empty reply", st == 200 and body == "", (st, body))
+st, body = sms("VM-HDFCBK", "GK PIN")
+check("non-mobile sender: empty reply", st == 200 and body == "", (st, body))
+st, body = sms("+12025550100", "GK PIN")
+check("foreign number: empty reply", st == 200 and body == "", (st, body))
 
+section("RATE LIMITS")
+replies = [sms("+919810000777")[1] for _ in range(4)]
+check("3 codes per phone per day, 4th gets empty reply",
+      all(code_in(r) for r in replies[:3]) and replies[3] == "", replies)
+dbc = sqlite3.connect(os.environ.get("GK_DB", "/tmp/gk_test.db"))
+n = dbc.execute("SELECT COUNT(*) FROM otp_codes").fetchone()[0]
+dbc.executemany("INSERT INTO otp_codes (phone, code_hash, created_at, expires_at, used_at) "
+                "VALUES ('+919000000000', 'x', datetime('now', '+330 minutes'), '2000-01-01', 'x')",
+                [()] * max(0, 50 - n))
+dbc.commit()
+dbc.close()
+st, body = sms("+919810000778")
+check("global cap of 50 reply SMS a day", st == 200 and body == "", (st, body))
 
-def hook(payload, secret=HOOK_SECRET, sig=None):
-    raw = json.dumps(payload).encode()
-    r = urllib.request.Request(BASE + "/hooks/sms", data=raw, method="POST")
-    r.add_header("Content-Type", "application/json; charset=utf-8")
-    r.add_header("X-Signature", sig if sig is not None else hmac.new(secret.encode(), raw, hashlib.sha256).hexdigest())
-    try:
-        with urllib.request.urlopen(r, timeout=10) as resp:
-            return resp.status, json.loads(resp.read())
-    except urllib.error.HTTPError as e:
-        return e.code, {}
-
-
-now_ms = int(time.time() * 1000)
-dave = Client()
-code_d = request_pin(dave, "9810000513")
-msg = {"from": "+919810000513", "text": f"Gatekeeper PIN request {code_d}\nAdmin: https://x/admin/pin/{code_d}",
-       "sentStamp": now_ms, "receivedStamp": now_ms, "sim": "sim1"}
-st, _ = hook(msg, secret="wrong-secret")
-check("hook rejects wrong secret (401)", st == 401, st)
-st, _ = hook(msg, sig="")
-check("hook rejects missing signature (401)", st == 401, st)
-check("still pending after bad signatures", status(dave) == "pending")
-st, res = hook(dict(msg, receivedStamp=now_ms - 3 * 86_400_000))
-check("hook ignores stale SMS (replay)", st == 200 and res.get("result") == "ignored" and status(dave) == "pending", res)
-st, res = hook(dict(msg, **{"from": "+919876500099"}))
-check("SMS from a different number is flagged, not approved", res.get("result") == "flagged" and status(dave) == "pending", res)
+section("ADMIN")
 _, body, _, _ = admin.get("/admin")
-check("admin sees mismatch warning", "came from" in body and "+91 98765 00099" in body)
-st, res = hook(dict(msg, **{"from": "09810000513"}))
-check("SMS from the right number auto-approves (any format)", res.get("result") == "approved" and status(dave) == "approved", res)
-st, res = hook(msg)
-check("repeat delivery is harmless", res.get("result") == "ignored", res)
-st, res = hook({"from": "+919810000513", "text": "hello", "receivedStamp": now_ms})
-check("unrelated SMS ignored", res.get("result") == "ignored", res)
-
-section("SMS HOOK VIA MACRODROID (token header)")
-
-
-def hook_token(raw, token=HOOK_SECRET, ctype="application/json"):
-    r = urllib.request.Request(BASE + "/hooks/sms", data=raw, method="POST")
-    r.add_header("Content-Type", ctype)
-    if token is not None:
-        r.add_header("X-Hook-Token", token)
-    try:
-        with urllib.request.urlopen(r, timeout=10) as resp:
-            return resp.status, json.loads(resp.read())
-    except urllib.error.HTTPError as e:
-        return e.code, {}
-
-
-frank = Client()
-code_f = request_pin(frank, "9810000514")
-# MacroDroid pastes the SMS text as-is, so the JSON has a raw newline in it.
-raw = ('{"from":"+919810000514","text":"Gatekeeper PIN request ' + code_f + '\nAdmin: https://x/admin/pin/' + code_f + '"}').encode()
-st, _ = hook_token(raw, token="wrong")
-check("token: wrong token rejected (401)", st == 401, st)
-st, _ = hook_token(raw, token=None)
-check("token: no token rejected (401)", st == 401, st)
-st, res = hook_token(raw)
-check("token: right token + raw-newline JSON auto-approves", res.get("result") == "approved" and status(frank) == "approved", res)
-grace = Client()
-code_g = request_pin(grace, "9810000515")
-form = urllib.parse.urlencode({"from": "9810000515", "text": f"Gatekeeper PIN request {code_g}"}).encode()
-st, res = hook_token(form, ctype="application/x-www-form-urlencoded")
-check("token: form-encoded body also works", res.get("result") == "approved", res)
-
-section("ADMIN SEES HOOK EVENTS")
-_, body, _, _ = admin.get("/admin")
-check("admin shows recent SMS forwards", "Recent SMS forwards" in body and "approved" in body and "bad signature" in body)
-
-section("RATE LIMIT")
-spam = Client()
-codes = [request_pin(spam, "9810000777") for _ in range(4)]
-check("3 requests per phone per day, 4th refused", all(codes[:3]) and codes[3] is None, codes)
+check("admin shows recent SMS forwards", "Recent SMS forwards" in body and "code sent" in body and "bad signature" in body)
+check("admin log never shows codes", not re.search(r"\b\d{6}\b", body.split("Recent SMS forwards")[1].split("</section>")[0]))
+check("no approval queue any more", "Review &amp; approve" not in body and "/admin/pin-requests/" not in body)
 
 section("OPEN REDIRECT")
 st, _, loc, _ = Client().post("/login?next=//evil.example/x", {"password": ADMIN_PASSWORD}, follow=False)

@@ -1,0 +1,54 @@
+{% extends "base.html" %}
+{% block title %}Set or reset your PIN{% endblock %}
+{% block content %}
+<section class="card" style="max-width:460px;margin:1rem auto">
+  <h1>Set or reset your PIN</h1>
+  {% if not enabled %}
+    <p class="flash flash--error">This isn't switched on yet. Please contact the admin.</p>
+  {% else %}
+    <p style="margin:.2rem 0 .7rem"><strong>Step 1.</strong> From <strong>your own phone</strong>, send this SMS.
+      You'll get a 6-digit code back by SMS within a minute or two.</p>
+
+    <div class="card" style="margin:0;padding:.7rem .8rem;border:1px solid var(--line);box-shadow:none">
+      <div class="muted" style="font-size:.8rem;text-transform:uppercase;letter-spacing:.04em">To</div>
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:.5rem;margin-bottom:.6rem">
+        <strong style="font-size:1.25rem">{{ ('+' ~ admin_number) | phone }}</strong>
+        <button type="button" class="btn" data-copy="+{{ admin_number }}" style="flex:0 0 auto;padding:.35rem .7rem">Copy</button>
+      </div>
+      <div class="muted" style="font-size:.8rem;text-transform:uppercase;letter-spacing:.04em">Message</div>
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:.5rem">
+        <strong style="font-size:1.25rem;letter-spacing:.04em">{{ keyword }}</strong>
+        <button type="button" class="btn" data-copy="{{ keyword }}" style="flex:0 0 auto;padding:.35rem .7rem">Copy</button>
+      </div>
+    </div>
+    <p class="muted" style="font-size:.85rem;margin:.5rem 0 0">
+      Send a normal SMS (not WhatsApp). The code goes only to the number the SMS came from.
+    </p>
+
+    <p style="margin:1rem 0 .4rem"><strong>Step 2.</strong> Enter your number and the code (valid {{ ttl }} minutes).</p>
+    <form method="post" class="grid">
+      <label class="field">
+        <span>Mobile number</span>
+        <input name="phone" type="tel" inputmode="tel" placeholder="e.g. 98100 00512" value="{{ phone }}" required autocomplete="tel">
+      </label>
+      <label class="field">
+        <span>Code from SMS</span>
+        <input name="code" type="text" inputmode="numeric" pattern="[0-9 ]{6,7}" maxlength="7" required autocomplete="one-time-code">
+      </label>
+      <button class="btn">Continue</button>
+    </form>
+    <script>
+      document.querySelectorAll('[data-copy]').forEach(btn => btn.addEventListener('click', async () => {
+        try { await navigator.clipboard.writeText(btn.dataset.copy); }
+        catch (e) {
+          const r = document.createRange(); r.selectNodeContents(btn.previousElementSibling);
+          const s = getSelection(); s.removeAllRanges(); s.addRange(r);
+        }
+        const old = btn.textContent; btn.textContent = 'Copied ✓';
+        setTimeout(() => { btn.textContent = old; }, 1500);
+      }));
+    </script>
+  {% endif %}
+  <p style="margin-top:1rem"><a href="{{ url_for('resident_login') }}">← Back to sign in</a></p>
+</section>
+{% endblock %}

@@ -7,7 +7,6 @@ import os
 import re
 import secrets
 import sqlite3
-import urllib.parse
 from datetime import datetime, timedelta, timezone
 from functools import wraps
 from flask import (
@@ -47,24 +46,28 @@ app.config.update(
 
 # ---- Resident profiles: phone number + PIN ---------------------------------
 # A profile is a phone number; it owns every house whose `phone` matches.
-# First-time (and forgotten) PINs: the resident sends a short request code by
-# SMS *from their own phone* to PIN_REQUEST_NUMBER; the admin checks
-# the sender matches and taps Approve; the resident's browser then sets a PIN.
+# Every sign-in is phone + PIN. Only to set a first PIN (or reset a forgotten
+# one) does the resident prove the number is theirs: they SMS "GK PIN" from
+# that phone to PIN_REQUEST_NUMBER (the admin's Android phone). MacroDroid on
+# that phone forwards the SMS to /hooks/sms; the server makes a one-time code
+# for the *sender's* number (set by the phone network) and returns it as the
+# reply text, which MacroDroid SMSes back to the sender.
 # PIN_REQUEST_NUMBER is digits with country code (e.g. 9198XXXXXXXX). Unset =
-# PIN requests switched off (fail closed). Kept out of the repo on purpose.
+# feature switched off (fail closed). Kept out of the repo on purpose.
 PIN_REQUEST_NUMBER = re.sub(r"\D", "", os.environ.get("GK_PIN_REQUEST_NUMBER", ""))
 RESIDENT_SESSION_DAYS = 90
 app.permanent_session_lifetime = timedelta(days=RESIDENT_SESSION_DAYS)
 PIN_MAX_FAILS = 5                     # wrong PINs in a row before a 15-minute lock
 PIN_LOCK_MINUTES = 15
 PIN_MAX_FAILS_PER_DAY = 10            # 4-digit PINs: cap guesses at 10/day → 24h lock
-PIN_REQUEST_TTL_HOURS = 24            # pending/approved requests expire after this
-PIN_REQUESTS_PER_PHONE_PER_DAY = 3
-PIN_REQUESTS_PER_IP_PER_DAY = 10
-# Auto-approval from the admin's Android phone: the "Incoming SMS to URL
-# forwarder" app (F-Droid: tech.bogomolov.incomingsmsgateway) POSTs each
-# matching SMS to /hooks/sms, signed with HMAC-SHA256 of the raw body in the
-# X-Signature header (lowercase hex). Unset secret = endpoint off.
+OTP_KEYWORD_RE = re.compile(r"\bGK\s*PIN\b", re.IGNORECASE)
+OTP_TTL_MINUTES = 10
+OTP_MAX_ATTEMPTS = 5                  # wrong guesses before a code is burned
+OTPS_PER_PHONE_PER_DAY = 3
+OTP_REPLIES_PER_DAY = 50              # global cap on reply SMS from the admin's phone
+OTP_SET_PIN_WINDOW_MINUTES = 15       # after a correct code, this long to choose a PIN
+# /hooks/sms auth: X-Hook-Token = the secret (MacroDroid), or X-Signature =
+# HMAC-SHA256(secret, raw body) in lowercase hex. Unset secret = endpoint off.
 SMS_HOOK_SECRET = os.environ.get("GK_SMS_HOOK_SECRET", "")
 SMS_HOOK_MAX_AGE_HOURS = 24           # ignore forwarded SMS older than this (replays)
 
@@ -285,20 +288,30 @@ def init_db():
             pin_set_at TEXT
         );
 
-        -- "Send this code from your phone" requests awaiting admin approval.
+        -- Legacy (request-code flow, no longer used). Kept so old rows stay readable.
         CREATE TABLE IF NOT EXISTS pin_requests (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             phone TEXT NOT NULL,
-            code TEXT NOT NULL,                -- shown to resident and admin, e.g. 4821-7730
-            token_hash TEXT NOT NULL,          -- sha256 of a secret kept in the requester's session
+            code TEXT NOT NULL,
+            token_hash TEXT NOT NULL,
             status TEXT NOT NULL CHECK(status IN ('pending','approved','rejected','used')),
             ip TEXT,
             created_at TEXT NOT NULL,
             decided_at TEXT,
             used_at TEXT
         );
-        CREATE INDEX IF NOT EXISTS idx_pin_requests_phone ON pin_requests(phone, created_at);
-        CREATE INDEX IF NOT EXISTS idx_pin_requests_code ON pin_requests(code);
+
+        -- One-time codes for setting / resetting a PIN, issued by /hooks/sms.
+        CREATE TABLE IF NOT EXISTS otp_codes (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            phone TEXT NOT NULL,               -- the SMS sender, normalised
+            code_hash TEXT NOT NULL,           -- HMAC(secret key, phone:code)
+            created_at TEXT NOT NULL,
+            expires_at TEXT NOT NULL,
+            attempts INTEGER NOT NULL DEFAULT 0,
+            used_at TEXT                       -- set when used, burned or replaced
+        );
+        CREATE INDEX IF NOT EXISTS idx_otp_codes_phone ON otp_codes(phone, created_at);
 
         -- Every call to /hooks/sms, so the admin can see the phone is reaching us.
         CREATE TABLE IF NOT EXISTS hook_events (
@@ -318,12 +331,6 @@ def init_db():
         CREATE INDEX IF NOT EXISTS idx_pin_failures_phone ON pin_failures(phone, ts);
         """
     )
-    # pin_requests columns added after first release.
-    cols = {row[1] for row in db.execute("PRAGMA table_info(pin_requests)").fetchall()}
-    if "decided_by" not in cols:
-        db.execute("ALTER TABLE pin_requests ADD COLUMN decided_by TEXT")   # 'admin' | 'sms-auto'
-    if "sms_mismatch_from" not in cols:
-        db.execute("ALTER TABLE pin_requests ADD COLUMN sms_mismatch_from TEXT")  # SMS came from another number
     # Normalise legacy house phones so they match resident profiles.
     for row in db.execute("SELECT id, phone FROM houses").fetchall():
         norm = normalize_phone(row[1])
@@ -1087,54 +1094,58 @@ def _owned_house(db, house_id, phone):
     ).fetchone()
 
 
-def _pin_message(code):
-    """Exact SMS text the resident sends. Kept short so it can be typed by
-    hand (e.g. when the page is open on a computer)."""
-    return f"Gatekeeper PIN request {code}"
+def _otp_hash(phone, code):
+    return hmac.new(app.secret_key.encode(),
+                    f"{phone}:{code}".encode(), hashlib.sha256).hexdigest()
 
 
-def _sms_link(code):
-    return f"sms:+{PIN_REQUEST_NUMBER}?body={urllib.parse.quote(_pin_message(code))}"
+def _issue_otp(db, phone):
+    """New 6-digit code for `phone`, or None when a limit is hit.
+    Any earlier unused code for the phone stops working."""
+    day_ago = _ts_plus(days=-1)
+    n_phone = db.execute("SELECT COUNT(*) c FROM otp_codes WHERE phone = ? AND created_at >= ?",
+                         (phone, day_ago)).fetchone()["c"]
+    if n_phone >= OTPS_PER_PHONE_PER_DAY:
+        return None, "phone limit"
+    n_all = db.execute("SELECT COUNT(*) c FROM otp_codes WHERE created_at >= ?",
+                       (day_ago,)).fetchone()["c"]
+    if n_all >= OTP_REPLIES_PER_DAY:
+        return None, "daily limit"
+    now = now_ist_str()
+    code = f"{secrets.randbelow(10**6):06d}"
+    db.execute("UPDATE otp_codes SET used_at = ? WHERE phone = ? AND used_at IS NULL", (now, phone))
+    db.execute("INSERT INTO otp_codes (phone, code_hash, created_at, expires_at) VALUES (?, ?, ?, ?)",
+               (phone, _otp_hash(phone, code), now, _ts_plus(minutes=OTP_TTL_MINUTES)))
+    db.commit()
+    return code, None
 
 
-def _session_pin_request(db):
-    """The PIN request this browser created, if its secret token matches."""
-    req_id, token = session.get("pin_req_id"), session.get("pin_req_token")
-    if not req_id or not token:
-        return None
-    row = db.execute("SELECT * FROM pin_requests WHERE id = ?", (req_id,)).fetchone()
-    if not row or not secrets.compare_digest(row["token_hash"], _sha256(token)):
-        return None
-    return row
+def _check_otp(db, phone, code):
+    """True if `code` is the live code for `phone`; uses it up. Wrong guesses count
+    against the code and burn it after OTP_MAX_ATTEMPTS."""
+    row = db.execute(
+        "SELECT * FROM otp_codes WHERE phone = ? AND used_at IS NULL AND expires_at > ? "
+        "ORDER BY id DESC LIMIT 1", (phone, now_ist_str())).fetchone()
+    if not row:
+        return False
+    now = now_ist_str()
+    if re.fullmatch(r"\d{6}", code or "") and hmac.compare_digest(row["code_hash"], _otp_hash(phone, code)):
+        db.execute("UPDATE otp_codes SET used_at = ? WHERE id = ?", (now, row["id"]))
+        db.commit()
+        return True
+    attempts = row["attempts"] + 1
+    db.execute("UPDATE otp_codes SET attempts = ?, used_at = ? WHERE id = ?",
+               (attempts, now if attempts >= OTP_MAX_ATTEMPTS else None, row["id"]))
+    db.commit()
+    return False
 
 
-def _pin_request_state(row):
-    """pending | approved | rejected | used | expired"""
-    if row["status"] in ("rejected", "used"):
-        return row["status"]
-    cutoff = _ts_plus(hours=-PIN_REQUEST_TTL_HOURS)
-    stamp = row["decided_at"] if row["status"] == "approved" else row["created_at"]
-    if (stamp or "") < cutoff:
-        return "expired"
-    return row["status"]
-
-
-def pending_pin_requests(db):
-    rows = db.execute(
-        "SELECT * FROM pin_requests WHERE status = 'pending' AND created_at >= ? ORDER BY id DESC",
-        (_ts_plus(hours=-PIN_REQUEST_TTL_HOURS),),
-    ).fetchall()
-    out = []
-    for r in rows:
-        houses = db.execute(
-            "SELECT number, floor, owner_name FROM houses WHERE phone = ? ORDER BY number, floor",
-            (r["phone"],),
-        ).fetchall()
-        has_pin = db.execute(
-            "SELECT 1 FROM residents WHERE phone = ? AND pin_hash IS NOT NULL", (r["phone"],)
-        ).fetchone() is not None
-        out.append({"req": r, "houses": houses, "has_pin": has_pin})
-    return out
+def _otp_verified_phone():
+    """Phone whose code this browser entered correctly in the last few minutes."""
+    phone, at = session.get("otp_phone"), session.get("otp_verified_at", "")
+    if phone and at >= _ts_plus(minutes=-OTP_SET_PIN_WINDOW_MINUTES):
+        return phone
+    return None
 
 
 WEAK_PINS = {"1234", "4321", "2580", "0852", "1212", "6969", "1122", "2468", "1357", "0123", "9876"}
@@ -1219,72 +1230,40 @@ def resident_logout():
     return redirect(url_for("index"))
 
 
-@app.route("/me/pin-request", methods=["GET", "POST"])
-def pin_request_new():
-    enabled = bool(PIN_REQUEST_NUMBER)
-    if request.method == "POST":
-        if not enabled:
-            flash("PIN requests aren't switched on yet. Please contact the admin.", "error")
-            return redirect(url_for("pin_request_new"))
-        phone = normalize_phone(request.form.get("phone", ""))
+@app.route("/me/get-pin", methods=["GET", "POST"])
+def get_pin():
+    enabled = bool(PIN_REQUEST_NUMBER and SMS_HOOK_SECRET)
+    ctx = dict(enabled=enabled, admin_number=PIN_REQUEST_NUMBER, keyword="GK PIN",
+               ttl=OTP_TTL_MINUTES)
+    if request.method == "POST" and enabled:
+        raw_phone = request.form.get("phone", "")
+        phone = normalize_phone(raw_phone)
+        code = re.sub(r"\s", "", request.form.get("code", ""))
         if not phone:
             flash(PHONE_ERROR, "error")
-            return render_template("me_pin_request.html", enabled=enabled, phone=request.form.get("phone", ""))
-        db = get_db()
-        day_ago = _ts_plus(days=-1)
-        n_phone = db.execute("SELECT COUNT(*) c FROM pin_requests WHERE phone = ? AND created_at >= ?",
-                             (phone, day_ago)).fetchone()["c"]
-        n_ip = db.execute("SELECT COUNT(*) c FROM pin_requests WHERE ip = ? AND created_at >= ?",
-                          (client_ip(), day_ago)).fetchone()["c"]
-        if n_phone >= PIN_REQUESTS_PER_PHONE_PER_DAY or n_ip >= PIN_REQUESTS_PER_IP_PER_DAY:
-            flash("Too many PIN requests today. Please try again tomorrow.", "error")
-            return render_template("me_pin_request.html", enabled=enabled, phone=request.form.get("phone", ""))
-        code = f"{secrets.randbelow(10**4):04d}-{secrets.randbelow(10**4):04d}"
-        token = secrets.token_urlsafe(32)
-        cur = db.execute(
-            "INSERT INTO pin_requests (phone, code, token_hash, status, ip, created_at) "
-            "VALUES (?, ?, ?, 'pending', ?, ?)",
-            (phone, code, _sha256(token), client_ip(), now_ist_str()),
-        )
-        db.commit()
-        session["pin_req_id"] = cur.lastrowid
-        session["pin_req_token"] = token
-        return redirect(url_for("pin_request_wait"))
-    return render_template("me_pin_request.html", enabled=enabled, phone="")
-
-
-@app.route("/me/pin-request/wait")
-def pin_request_wait():
-    row = _session_pin_request(get_db())
-    if not row:
-        return redirect(url_for("pin_request_new"))
-    state = _pin_request_state(row)
-    if state == "approved":
+            return render_template("me_get_pin.html", phone=raw_phone, **ctx)
+        if not _check_otp(get_db(), phone, code):
+            flash("That code is wrong or has expired. SMS GK PIN again for a new one.", "error")
+            return render_template("me_get_pin.html", phone=raw_phone, **ctx)
+        session["otp_phone"] = phone
+        session["otp_verified_at"] = now_ist_str()
         return redirect(url_for("set_pin"))
-    return render_template("me_pin_wait.html", req=row, state=state,
-                           sms_link=_sms_link(row["code"]), sms_text=_pin_message(row["code"]),
-                           admin_number=PIN_REQUEST_NUMBER)
-
-
-@app.get("/me/pin-request/status")
-def pin_request_status():
-    row = _session_pin_request(get_db())
-    return jsonify({"state": _pin_request_state(row) if row else "none"})
+    return render_template("me_get_pin.html", phone="", **ctx)
 
 
 @app.route("/me/set-pin", methods=["GET", "POST"])
 def set_pin():
-    db = get_db()
-    row = _session_pin_request(db)
-    if not row or _pin_request_state(row) != "approved":
-        flash("Your PIN request isn't approved yet (or has expired).", "error")
-        return redirect(url_for("pin_request_wait") if row else url_for("pin_request_new"))
+    phone = _otp_verified_phone()
+    if not phone:
+        flash("First get a code by SMS and enter it here.", "error")
+        return redirect(url_for("get_pin"))
     if request.method == "POST":
         pin, pin2 = request.form.get("pin", ""), request.form.get("pin2", "")
         problem = _pin_problem(pin, pin2)
         if problem:
             flash(problem, "error")
-            return render_template("me_set_pin.html", phone=row["phone"])
+            return render_template("me_set_pin.html", phone=phone)
+        db = get_db()
         now, version = now_ist_str(), secrets.token_hex(8)
         db.execute(
             """INSERT INTO residents (phone, pin_hash, pin_version, failed_attempts, locked_until, created_at, pin_set_at)
@@ -1292,19 +1271,18 @@ def set_pin():
                ON CONFLICT(phone) DO UPDATE SET pin_hash = excluded.pin_hash,
                    pin_version = excluded.pin_version, failed_attempts = 0,
                    locked_until = NULL, pin_set_at = excluded.pin_set_at""",
-            (row["phone"], generate_password_hash(pin), version, now, now),
+            (phone, generate_password_hash(pin), version, now, now),
         )
-        db.execute("UPDATE pin_requests SET status = 'used', used_at = ? WHERE id = ?", (now, row["id"]))
-        db.execute("DELETE FROM pin_failures WHERE phone = ?", (row["phone"],))
+        db.execute("DELETE FROM pin_failures WHERE phone = ?", (phone,))
         db.commit()
-        session.pop("pin_req_id", None)
-        session.pop("pin_req_token", None)
+        session.pop("otp_phone", None)
+        session.pop("otp_verified_at", None)
         session.permanent = True
-        session["resident_phone"] = row["phone"]
+        session["resident_phone"] = phone
         session["resident_pin_ver"] = version
         flash("PIN set. You're signed in on this phone for 90 days.", "ok")
         return redirect(url_for("me"))
-    return render_template("me_set_pin.html", phone=row["phone"])
+    return render_template("me_set_pin.html", phone=phone)
 
 
 def _clean_plates(raw_list):
@@ -1424,91 +1402,36 @@ def me_vehicle_delete(vehicle_id):
     return redirect(url_for("me"))
 
 
-@app.post("/admin/pin-requests/<int:req_id>/<action>")
-@admin_required
-def admin_pin_request(req_id, action):
-    if action not in ("approve", "reject"):
-        return redirect(url_for("admin"))
-    db = get_db()
-    row = db.execute("SELECT * FROM pin_requests WHERE id = ?", (req_id,)).fetchone()
-    if not row or _pin_request_state(row) != "pending":
-        flash("That request is no longer pending", "error")
-        return redirect(url_for("admin"))
-    if action == "approve":
-        # The admin types the last 4 digits of the number the SMS
-        # actually came from; the app does the comparison, not the admin's eye.
-        typed = re.sub(r"\D", "", request.form.get("sender_last4", ""))
-        back = url_for("admin_pin_review", code=row["code"])
-        if len(typed) != 4:
-            flash("Type the last 4 digits of the number the message came from", "error")
-            return redirect(back)
-        if typed != row["phone"][-4:]:
-            flash(f"Doesn't match: the message came from a number ending {typed}, but this request "
-                  f"is for {filter_phone(row['phone'])}. Do not approve — tap Reject.", "error")
-            return redirect(back)
-    db.execute("UPDATE pin_requests SET status = ?, decided_at = ?, decided_by = 'admin' WHERE id = ?",
-               ("approved" if action == "approve" else "rejected", now_ist_str(), req_id))
-    db.commit()
-    flash(f"{'Approved' if action == 'approve' else 'Rejected'} PIN request {row['code']} "
-          f"for {filter_phone(row['phone'])}", "ok")
-    return redirect(url_for("admin"))
-
-
-@app.route("/admin/pin/<code>")
-@admin_required
-def admin_pin_review(code):
-    """Manual review of one request (fallback when auto-approval isn't running)."""
-    db = get_db()
-    row = db.execute("SELECT * FROM pin_requests WHERE code = ? ORDER BY id DESC LIMIT 1",
-                     (code,)).fetchone()
-    item = None
-    if row:
-        houses = db.execute("SELECT number, floor FROM houses WHERE phone = ? ORDER BY number, floor",
-                            (row["phone"],)).fetchall()
-        has_pin = db.execute("SELECT 1 FROM residents WHERE phone = ? AND pin_hash IS NOT NULL",
-                             (row["phone"],)).fetchone() is not None
-        item = {"req": row, "houses": houses, "has_pin": has_pin, "state": _pin_request_state(row)}
-    return render_template("admin_pin_review.html", item=item, code=code)
-
-
-PIN_CODE_RE = re.compile(r"Gatekeeper PIN request\s+(\d{4}-\d{4})")
-
-
 @app.post("/hooks/sms")
 def sms_hook():
-    resp, status = _sms_hook_inner()
-    body = resp.get_json(silent=True) or {}
-    result = body.get("result") or body.get("error") or str(status)
-    if body.get("why"):
-        result += f": {body['why']}"
+    """Forwarded SMS from the admin's phone. If it says GK PIN, reply (as plain
+    text, which MacroDroid SMSes back to the sender) with a one-time code for
+    the sender's number. Empty body = send nothing."""
+    result, reply, status = _sms_hook_inner()
     if status != 404:  # nothing to record while the feature is switched off
         db = get_db()
-        db.execute("INSERT INTO hook_events (ts, result, sender_last4, code) VALUES (?, ?, ?, ?)",
-                   (now_ist_str(), result[:60], g.get("hook_sender_last4"), g.get("hook_code")))
+        db.execute("INSERT INTO hook_events (ts, result, sender_last4, code) VALUES (?, ?, ?, NULL)",
+                   (now_ist_str(), result[:60], g.get("hook_sender_last4")))
         db.execute("DELETE FROM hook_events WHERE id NOT IN (SELECT id FROM hook_events ORDER BY id DESC LIMIT 50)")
         db.commit()
-    return resp, status
+    resp = app.response_class(reply, status=status, mimetype="text/plain")
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
 
 
 def _sms_hook_inner():
-    """Forwarded SMS from the admin's phone. Approves a pending PIN request only
-    when the SMS sender (set by the phone network) is the requested number."""
-    if not SMS_HOOK_SECRET:
-        return jsonify({"error": "disabled"}), 404
-    raw = request.get_data()  # exact bytes the phone signed
-    # Two ways to prove the request is from the admin's phone (HTTPS only):
-    #  - X-Signature: HMAC-SHA256(secret, raw body), lowercase hex (SMS forwarder app)
-    #  - X-Hook-Token: the secret itself (MacroDroid's HTTP Request can't do HMAC)
+    """-> (result for the admin log, reply text, HTTP status)"""
+    if not SMS_HOOK_SECRET or not PIN_REQUEST_NUMBER:
+        return "disabled", "", 404
+    raw = request.get_data()
     sig = request.headers.get("X-Signature", "").strip().lower()
     token = request.headers.get("X-Hook-Token", "").strip()
     expected = hmac.new(SMS_HOOK_SECRET.encode(), raw, hashlib.sha256).hexdigest()
     signed_ok = bool(sig) and hmac.compare_digest(expected, sig)
     token_ok = bool(token) and hmac.compare_digest(SMS_HOOK_SECRET.encode(), token.encode())
     if not (signed_ok or token_ok):
-        return jsonify({"error": "bad signature"}), 401
-    # Accept JSON (strict=False tolerates raw newlines that MacroDroid's magic
-    # text inserts unescaped) or form/query fields.
-    data = {}
+        return "bad signature", "", 401
+    # JSON (strict=False tolerates raw newlines MacroDroid's magic text inserts) or form fields.
     try:
         data = json.loads(raw.decode("utf-8"), strict=False) if raw.strip() else {}
     except (ValueError, UnicodeDecodeError):
@@ -1518,35 +1441,19 @@ def _sms_hook_inner():
     for key in ("from", "text"):
         if not data.get(key):
             data[key] = request.values.get(key, "")
-    sender_norm = normalize_phone(str(data.get("from", "")))
-    g.hook_sender_last4 = (sender_norm or re.sub(r"\D", "", str(data.get("from", ""))))[-4:] or None
-    found = PIN_CODE_RE.search(str(data.get("text", "")))
-    g.hook_code = found.group(1) if found else None
-    # Ignore stale deliveries (the app retries; a captured request can't be replayed later).
-    stamp = data.get("receivedStamp")
-    if isinstance(stamp, (int, float)):
-        age_h = (datetime.now(timezone.utc).timestamp() * 1000 - stamp) / 3_600_000
-        if age_h > SMS_HOOK_MAX_AGE_HOURS:
-            return jsonify({"result": "ignored", "why": "too old"}), 200
-    m = PIN_CODE_RE.search(str(data.get("text", "")))
-    if not m:
-        return jsonify({"result": "ignored", "why": "no code"}), 200
-    db = get_db()
-    row = db.execute("SELECT * FROM pin_requests WHERE code = ? ORDER BY id DESC LIMIT 1",
-                     (m.group(1),)).fetchone()
-    if not row or _pin_request_state(row) != "pending":
-        return jsonify({"result": "ignored", "why": "no pending request"}), 200
-    sender = normalize_phone(str(data.get("from", "")))
-    if sender and sender == row["phone"]:
-        db.execute("UPDATE pin_requests SET status = 'approved', decided_at = ?, decided_by = 'sms-auto' "
-                   "WHERE id = ?", (now_ist_str(), row["id"]))
-        db.commit()
-        return jsonify({"result": "approved"}), 200
-    # Wrong sender: never approve. Flag it so the admin sees it and rejects.
-    db.execute("UPDATE pin_requests SET sms_mismatch_from = ? WHERE id = ?",
-               (sender or str(data.get("from", ""))[:40], row["id"]))
-    db.commit()
-    return jsonify({"result": "flagged"}), 200
+    raw_from = str(data.get("from", ""))
+    sender = normalize_phone(raw_from)
+    g.hook_sender_last4 = (sender or re.sub(r"\D", "", raw_from))[-4:] or None
+    if not OTP_KEYWORD_RE.search(str(data.get("text", ""))):
+        return "ignored: no GK PIN", "", 200
+    if not sender:
+        return "ignored: not an Indian mobile", "", 200
+    code, why = _issue_otp(get_db(), sender)
+    if not code:
+        return f"ignored: {why}", "", 200
+    return ("code sent",
+            f"Your Gatekeeper code is {code}. Valid {OTP_TTL_MINUTES} minutes. Don't share it.",
+            200)
 
 
 def _safe_next():
@@ -1608,7 +1515,6 @@ def admin():
     hook_events = db.execute("SELECT * FROM hook_events ORDER BY id DESC LIMIT 8").fetchall()
     return render_template("admin.html", stats=stats, hook_events=hook_events,
                            sms_hook_enabled=bool(SMS_HOOK_SECRET),
-                           pin_requests=pending_pin_requests(db),
                            pin_request_number=PIN_REQUEST_NUMBER)
 
 
