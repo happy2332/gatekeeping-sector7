@@ -74,6 +74,7 @@ OTP_CLAIM_SECONDS = 120               # a fetched-but-unconfirmed SMS can be fet
 OTP_SET_PIN_WINDOW_MINUTES = 15       # after a correct code, this long to choose a PIN
 # /hooks/outbox/* auth: X-Hook-Token header = this secret. Unset = endpoints off.
 SMS_HOOK_SECRET = os.environ.get("GK_SMS_HOOK_SECRET", "")
+CHECKIN_REPEAT_MINUTES = 2            # ignore a second check-in of the same plate this soon
 SMS_HOOK_MAX_AGE_HOURS = 24           # ignore forwarded SMS older than this (replays)
 
 # Feature flag: when False, the per-house "Hide phone from residents" toggle
@@ -535,50 +536,26 @@ def inside_view():
     if kind_filter:
         where_extra += " AND m.kind = ?"
         params.append(kind_filter)
-    inside = db.execute(
+    today = now_ist().strftime("%Y-%m-%d 00:00:00")
+    entries = db.execute(
         f"""
         SELECT m.plate, m.kind, m.ts, m.house_id,
                h.number AS house_number, h.floor AS house_floor,
                COALESCE(h.owner_name, m.visitor_name) AS house_owner,
-               COALESCE(h.phone, m.visitor_phone) AS house_phone,
+               COALESCE(m.visitor_phone, h.phone) AS house_phone,
                h.phone_masked AS house_phone_masked,
                m.visitor_name,
                m.visitor_house AS unregistered_house
         FROM movements m
         LEFT JOIN houses h ON h.id = m.house_id
-        WHERE m.id IN (
-            SELECT MAX(id) FROM movements GROUP BY plate
-        )
-        AND m.direction = 'in'
-        {where_extra}
-        ORDER BY m.ts DESC
-        """,
-        params,
-    ).fetchall()
-    recent = db.execute(
-        """
-        SELECT m.*, h.number AS house_number, h.floor AS house_floor,
-               m.visitor_house AS unregistered_house
-        FROM movements m
-        LEFT JOIN houses h ON h.id = m.house_id
+        WHERE m.ts >= ? {where_extra}
         ORDER BY m.id DESC
-        LIMIT 20
-        """
+        """,
+        [today] + params,
     ).fetchall()
-    inside_total = db.execute(
-        """
-        SELECT COUNT(*) AS c FROM movements
-        WHERE id IN (SELECT MAX(id) FROM movements GROUP BY plate)
-          AND direction = 'in'
-        """
-    ).fetchone()["c"]
-    vehicles_total = db.execute("SELECT COUNT(*) AS c FROM vehicles").fetchone()["c"]
-    return render_template(
-        "inside.html",
-        inside=inside, recent=recent, q=q, kind_filter=kind_filter,
-        inside_total=inside_total,
-        vehicles_total=vehicles_total,
-    )
+    today_total = db.execute("SELECT COUNT(*) c FROM movements WHERE ts >= ?", (today,)).fetchone()["c"]
+    return render_template("inside.html", entries=entries, q=q, kind_filter=kind_filter,
+                           today_total=today_total)
 
 
 @app.route("/vehicles")
@@ -961,17 +938,17 @@ def api_log():
         return jsonify({"error": "bad request"}), 400
 
     db = get_db()
-    last = db.execute(
-        "SELECT direction FROM movements WHERE plate = ? ORDER BY id DESC LIMIT 1",
-        (plate,),
+    # Check-in only (no check-out). Guard against a double tap: the same
+    # plate can't be checked in twice within CHECKIN_REPEAT_MINUTES.
+    if direction != "in":
+        return jsonify({"error": "Only check-in is recorded"}), 400
+    recent = db.execute(
+        "SELECT ts FROM movements WHERE plate = ? AND ts >= ? ORDER BY id DESC LIMIT 1",
+        (plate, _ts_plus(minutes=-CHECKIN_REPEAT_MINUTES)),
     ).fetchone()
-    # No entries yet = status unknown (e.g. right after importing the register):
-    # the guard may record either direction first.
-    last_dir = last["direction"] if last else None
-    if direction == "in" and last_dir == "in":
-        return jsonify({"error": f"{plate} is already inside"}), 409
-    if direction == "out" and last_dir == "out":
-        return jsonify({"error": f"{plate} is not inside"}), 409
+    if recent:
+        at = _parse_ts(recent["ts"]).strftime("%I:%M %p").lstrip("0")
+        return jsonify({"error": f"{plate} was already checked in at {at}"}), 409
 
     house_id = data.get("house_id")
     house_number_raw = data.get("house_number")
@@ -1558,13 +1535,8 @@ def admin():
         "houses": db.execute("SELECT COUNT(*) c FROM houses").fetchone()["c"],
         "vehicles": db.execute("SELECT COUNT(*) c FROM vehicles").fetchone()["c"],
         "movements": db.execute("SELECT COUNT(*) c FROM movements").fetchone()["c"],
-        "currently_inside": db.execute(
-            """
-            SELECT COUNT(*) c FROM movements m
-            WHERE m.id IN (SELECT MAX(id) FROM movements GROUP BY plate)
-              AND m.direction = 'in'
-            """
-        ).fetchone()["c"],
+        "today": db.execute("SELECT COUNT(*) c FROM movements WHERE ts >= ?",
+                            (now_ist().strftime("%Y-%m-%d 00:00:00"),)).fetchone()["c"],
     }
     hook_events = db.execute("SELECT * FROM hook_events ORDER BY id DESC LIMIT 8").fetchall()
     return render_template("admin.html", stats=stats, hook_events=hook_events,

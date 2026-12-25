@@ -1,10 +1,10 @@
 {% extends "base.html" %}
-{% block title %}Currently Inside{% endblock %}
+{% block title %}Today's entries{% endblock %}
 {% block content %}
 <section class="card">
-  <h1>Currently inside the pocket
+  <h1>Today's entries
     <span class="badge" style="font-size:.85rem;vertical-align:middle;background:#dbeafe;color:#1e40af;border-color:#bfdbfe">
-      {{ inside_total }}/{{ vehicles_total }} vehicles
+      {{ today_total }}
     </span>
   </h1>
   <form method="get" class="row" style="margin:.4rem 0 .4rem">
@@ -29,15 +29,15 @@
     {%- if kind_filter %} <strong>{{ kind_filter }}</strong> entries{% endif %}
     {%- if q %} matching "<strong>{{ q }}</strong>"{% endif -%}.
   </p>{% endif %}
-  {% if inside %}
+  {% if entries %}
     <div class="table-wrap">
     <table class="data sortable">
       <thead><tr>
         <th>Vehicle</th><th>Type</th><th>House</th><th>Owner</th><th>Phone</th>
-        <th data-sortable="false">Date</th><th data-sort-key="date">Time</th>
+        <th data-sort-key="date">Time</th>
       </tr></thead>
       <tbody>
-        {% for r in inside %}
+        {% for r in entries %}
           {% set show_phone = r.house_phone and (not phone_masking_enabled or not r.house_phone_masked or is_guard) %}
           <tr>
             <td data-label="Vehicle"><strong>{{ r.plate }}</strong></td>
@@ -60,7 +60,6 @@
                 —
               {% endif %}
             </td>
-            <td data-label="Date" class="muted" data-sort-value="{{ r.ts }}">{{ r.ts | as_date }}</td>
             <td data-label="Time" class="muted" data-sort-value="{{ r.ts }}">{{ r.ts | as_time12 }}</td>
           </tr>
         {% endfor %}
@@ -68,38 +67,8 @@
     </table>
     </div>
   {% else %}
-    <p class="muted">{% if q %}No matching vehicles currently inside.{% else %}No vehicles currently logged inside.{% endif %}</p>
+    <p class="muted">{% if q %}No matching check-ins today.{% else %}No check-ins yet today.{% endif %}</p>
   {% endif %}
 </section>
 
-<section class="card">
-  <h2>Recent activity</h2>
-  <div class="table-wrap">
-  <table class="data sortable">
-    <thead><tr>
-      <th data-sortable="false">Date</th><th data-sort-key="date">Time</th>
-      <th>Vehicle</th><th>Status</th><th>Type</th><th>House</th>
-    </tr></thead>
-    <tbody>
-      {% for r in recent %}
-        <tr>
-          <td data-label="Date" class="muted" data-sort-value="{{ r.ts }}">{{ r.ts | as_date }}</td>
-          <td data-label="Time" class="muted" data-sort-value="{{ r.ts }}">{{ r.ts | as_time12 }}</td>
-          <td data-label="Vehicle">{{ r.plate }}</td>
-          <td data-label="Status"><span class="badge badge--{{ r.direction }}">{{ r.direction }}</span></td>
-          <td data-label="Type">{{ r.kind }}</td>
-          <td data-label="House">
-            {%- if r.house_id -%}
-              {{ r.house_number }}{% if r.house_floor %} · {{ floor_labels.get(r.house_floor, r.house_floor) }}{% endif %}
-            {%- elif r.unregistered_house -%}
-              {%- set parts = r.unregistered_house.split(' ', 1) -%}
-              {{ parts[0] }}{% if parts|length > 1 %} · {{ floor_labels.get(parts[1], parts[1]) }}{% endif %}
-            {%- else -%}—{%- endif -%}
-          </td>
-        </tr>
-      {% endfor %}
-    </tbody>
-  </table>
-  </div>
-</section>
 {% endblock %}

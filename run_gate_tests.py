@@ -41,6 +41,17 @@ def get(path):  return request("GET", path)
 def post(path, **kw): return request("POST", path, **kw)
 
 
+import sqlite3 as _sqlite3
+
+
+def age_log(minutes=5):
+    """Push existing log entries back in time (to step past the double-tap guard)."""
+    c = _sqlite3.connect(os.environ.get("GK_DB", "/tmp/gk_test.db"))
+    c.execute(f"UPDATE movements SET ts = datetime(ts, '-{minutes} minutes')")
+    c.commit()
+    c.close()
+
+
 def check(name, condition, detail=""):
     global PASS, FAIL
     if condition:
@@ -141,41 +152,30 @@ check("multi-floor: floor 'second' returned correctly", data and data[0]["floor"
 
 
 # -----------------------------------------------------------------
-section("RESIDENT LOG IN/OUT")
+section("RESIDENT CHECK-IN")
 
-# Log a resident IN
 status, body, _ = post("/api/log",
     json_body={"plate": "DL3CAB1234", "direction": "in", "kind": "resident", "house_id": a101})
 check("POST /api/log resident IN returns 200", status == 200)
 check("response is {ok: true}", json.loads(body) == {"ok": True})
 
-# After logging IN, search shows currently_inside=true
-_, body, _ = get("/api/vehicles/search?q=1234")
-data = json.loads(body)
-target = next(d for d in data if d["plate"] == "DL3CAB1234")
-check("after IN, search marks vehicle currently_inside=True", target["currently_inside"] is True)
-
-# Inside view lists this vehicle
 _, body, _ = get("/inside")
-check("Inside view lists DL3CAB1234", "DL3CAB1234" in body)
-check("Inside view marks it as resident", re.search(r"DL3CAB1234.*?badge--resident", body, re.S))
-check("Inside view shows house 101", re.search(r"DL3CAB1234.*?101", body, re.S))
+check("Today page lists DL3CAB1234", "Today's entries" in body and "DL3CAB1234" in body)
+check("Today page marks it as resident", re.search(r"DL3CAB1234.*?badge--resident", body, re.S))
+check("Today page shows house 101", re.search(r"DL3CAB1234.*?101", body, re.S))
 
-# Log it OUT
-status, _, _ = post("/api/log",
+status, body, _ = post("/api/log",
     json_body={"plate": "DL3CAB1234", "direction": "out", "kind": "resident", "house_id": a101})
-check("POST /api/log resident OUT returns 200", status == 200)
-
-# Now currently_inside flips to false
-_, body, _ = get("/api/vehicles/search?q=1234")
-data = json.loads(body)
-target = next(d for d in data if d["plate"] == "DL3CAB1234")
-check("after OUT, search marks vehicle currently_inside=False", target["currently_inside"] is False)
-
-# Inside view should no longer list it
-_, body, _ = get("/inside")
-check("Inside view no longer lists DL3CAB1234 after OUT",
-      not re.search(r"DL3CAB1234</strong></td>\s*<td[^>]*><span class=\"badge badge--resident\"", body, re.S))
+check("check-out is no longer accepted (400)", status == 400, body)
+status, body, _ = post("/api/log",
+    json_body={"plate": "DL3CAB1234", "direction": "in", "kind": "resident", "house_id": a101})
+check("same car checked in again within 2 min → 409 (double tap)", status == 409 and "already checked in" in body, body)
+age_log()
+status, body, _ = post("/api/log",
+    json_body={"plate": "DL3CAB1234", "direction": "in", "kind": "resident", "house_id": a101})
+check("…but later it can be checked in again (no check-out needed)", status == 200, body)
+_, body, _ = get("/gate")
+check("gate page has no Check out button", "Check out" not in body and "data-direction=\"out\"" not in body)
 
 
 # -----------------------------------------------------------------
@@ -222,11 +222,12 @@ status, body, _ = post("/api/log", json_body={
     "plate": "MH12AA3333", "direction": "in", "kind": "visitor", "house_number": "777", "house_floor": "first",
     "phone": "9988776603"})
 check("unregistered house still works, no owner name needed", status == 200, body)
+age_log()
 status, body, _ = post("/api/log", json_body={
-    "plate": "MH12AA3333", "direction": "out", "kind": "visitor"})
-check("visitor check-out from search result (no house sent) works", status == 200, body)
+    "plate": "MH12AA3333", "direction": "in", "kind": "visitor"})
+check("visitor re-check-in from search result (no house sent) works", status == 200, body)
 _, body, _ = get("/log")
-check("check-out row keeps the house", re.search(r"MH12AA3333[\s\S]{0,600}?777", body) is not None)
+check("re-check-in keeps the house", re.search(r"MH12AA3333[\s\S]{0,600}?777", body) is not None)
 status, body, _ = post("/api/log", json_body={
     "plate": "MH12AA4444", "direction": "in", "kind": "visitor", "house_number": "201", "house_floor": "tenth",
     "phone": "9988776604"})
@@ -278,42 +279,13 @@ status, _, _ = post("/api/log",
     json_body={"plate": "  ", "direction": "in", "kind": "visitor", "house_id": a101})
 check("empty plate → 400", status == 400)
 
-# Already-inside / not-inside guard (use visitor kind w/ house)
+# Double-tap guard
+age_log()
 post("/api/log", json_body={"plate": "AI0001", "direction": "in", "kind": "visitor", "house_id": a101})
 status, body, _ = post("/api/log",
     json_body={"plate": "AI0001", "direction": "in", "kind": "visitor", "house_id": a101})
-check("logging IN twice in a row → 409", status == 409,
-      f"got {status} body={body!r}")
-check("409 body mentions 'already inside'",
-      status == 409 and "already inside" in body.lower())
-
-# OUT once works, second OUT rejected
-post("/api/log", json_body={"plate": "AI0001", "direction": "out", "kind": "visitor", "house_id": a101})
-status, body, _ = post("/api/log",
-    json_body={"plate": "AI0001", "direction": "out", "kind": "visitor", "house_id": a101})
-check("logging OUT twice in a row → 409", status == 409)
-check("409 body mentions 'not inside'",
-      status == 409 and "not inside" in body.lower())
-
-# A plate with no entries yet may go OUT first (car was already inside at import)
-_, body, _ = get("/api/vehicles/search?q=4321")
-d = [x for x in json.loads(body) if x["plate"] == "DL12CK4321"]
-check("never-logged vehicle flagged for the gate (both buttons)", d and d[0]["never_logged"] is True, body[:200])
-status, body, _ = post("/api/log",
-    json_body={"plate": "AI0002", "direction": "out", "kind": "visitor", "house_id": a101})
-check("OUT for never-seen plate allowed", status == 200, body)
-status, body, _ = post("/api/log",
-    json_body={"plate": "AI0002", "direction": "out", "kind": "visitor", "house_id": a101})
-check("…but a second OUT → 409", status == 409)
-
-# Search shows currently_inside flag, used by client to disable buttons
-post("/api/log", json_body={"plate": "DL3CAB1234", "direction": "in", "kind": "resident", "house_id": a101})
-_, body, _ = get("/api/vehicles/search?q=1234")
-data = json.loads(body)
-target = next(d for d in data if d["plate"] == "DL3CAB1234")
-check("search returns currently_inside=True for IN plate (used to disable IN btn client-side)",
-      target["currently_inside"] is True)
-post("/api/log", json_body={"plate": "DL3CAB1234", "direction": "out", "kind": "resident", "house_id": a101})
+check("checking in twice within 2 min → 409", status == 409, f"got {status} body={body!r}")
+age_log()
 
 # Plate normalisation: 'dl 3c ab 1234' should map to DL3CAB1234 in the log
 status, _, _ = post("/api/log", json_body={
@@ -343,25 +315,17 @@ _, body, _ = get("/log?q=201")
 check("/log search by house finds row", "MH12AA1111" in body)
 
 # -----------------------------------------------------------------
-section("CURRENTLY-INSIDE EDGE CASE")
-
-# Log a fresh plate IN then OUT — should not appear in Inside
-post("/api/log", json_body={"plate": "TEST00001", "direction": "in", "kind": "visitor", "house_id": a101})
-post("/api/log", json_body={"plate": "TEST00001", "direction": "out", "kind": "visitor", "house_id": a101})
+section("TODAY PAGE")
+c = _sqlite3.connect(os.environ.get("GK_DB", "/tmp/gk_test.db"))
+c.execute("INSERT INTO movements (house_id, plate, kind, direction, ts) "
+          "VALUES (?, 'OLD00001', 'visitor', 'in', datetime('now', '+330 minutes', '-2 days'))", (a101,))
+c.commit(); c.close()
 _, body, _ = get("/inside")
-inside_section = re.search(r"<h1>Currently inside.*?</section>", body, re.S).group(0)
-check("vehicle that went IN then OUT is not in 'currently inside'",
-      "TEST00001" not in inside_section)
-
-# Log OUT directly (no prior IN) — appears in log but NOT in Inside
-post("/api/log", json_body={"plate": "TEST00002", "direction": "out", "kind": "visitor", "house_id": a101})
-_, body, _ = get("/inside")
-inside_section = re.search(r"<h1>Currently inside.*?</section>", body, re.S).group(0)
-check("vehicle with only an OUT event is not in 'currently inside'",
-      "TEST00002" not in inside_section)
-_, body, _ = get("/log?q=TEST00002")
-check("vehicle with only an OUT event still appears in /log",
-      "TEST00002" in body)
+check("Today page leaves out earlier days", "OLD00001" not in body and "DL3CAB1234" in body)
+_, body, _ = get("/log?q=OLD00001")
+check("…but the Log still has them", "OLD00001" in body)
+_, body, _ = get("/admin")
+check("admin shows today's check-ins", "check-ins today" in body)
 
 
 # -----------------------------------------------------------------

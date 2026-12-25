@@ -53,19 +53,15 @@
       <input id="visitorPlate" name="plate" placeholder="e.g. HR26FM8872" required autocapitalize="characters">
     </label>
     <button id="visitorSubmit" type="submit" data-direction="in" class="btn btn--in">Check in</button>
-    <p class="muted" style="font-size:.85rem;margin:.25rem 0 0">
-      To check a visitor OUT, search the vehicle number above &mdash; the Check out button appears next to the result.
-    </p>
   </form>
 </section>
 
 <section class="card">
   <h2 style="margin:0 0 .4rem">Recent activity</h2>
-  <p class="muted" id="recentEmpty" style="margin:0;display:none">No movements yet.</p>
+  <p class="muted" id="recentEmpty" style="margin:0;display:none">No check-ins yet.</p>
   <table id="recentTable" class="data" style="margin-top:.2rem">
     <thead><tr>
       <th>Vehicle</th>
-      <th>Status</th>
       <th>House</th>
       <th>Time</th>
     </tr></thead>
@@ -120,12 +116,10 @@
           <div>
             <strong>${esc(d.plate)}</strong>
             ${kindBadge}
-            <span class="badge">${d.never_logged ? 'no entries yet' : (d.currently_inside ? 'INSIDE' : 'outside')}</span>
             <div class="muted" style="font-size:.85rem">${houseText}</div>
           </div>
           <div class="row">
-            <button class="btn btn--in"  data-action="log" data-plate="${esc(d.plate)}" data-house-id="${esc(d.house_id || '')}" data-kind="${esc(d.kind)}" data-direction="in"  ${d.currently_inside ? 'disabled' : ''}>Check in</button>
-            <button class="btn btn--out" data-action="log" data-plate="${esc(d.plate)}" data-house-id="${esc(d.house_id || '')}" data-kind="${esc(d.kind)}" data-direction="out" ${d.currently_inside || d.never_logged ? '' : 'disabled'}>Check out</button>
+            <button class="btn btn--in"  data-action="log" data-plate="${esc(d.plate)}" data-house-id="${esc(d.house_id || '')}" data-kind="${esc(d.kind)}" data-direction="in">Check in</button>
           </div>
         </div>
       </li>
@@ -296,7 +290,6 @@
       recentBody.innerHTML = data.map(m => `
         <tr>
           <td data-label="Vehicle"><strong>${esc(m.plate)}</strong></td>
-          <td data-label="Status"><span class="badge badge--${esc(m.direction)}">${m.direction === 'in' ? 'IN' : 'OUT'}</span></td>
           <td data-label="House">${esc(m.host)}</td>
           <td data-label="Time" class="muted">${esc(m.time)}</td>
         </tr>
