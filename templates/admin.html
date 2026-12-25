@@ -17,36 +17,33 @@
 
 <section class="card">
   <h2>Resident PINs</h2>
-  {% if not pin_request_number or not sms_hook_enabled %}
-    <p class="flash flash--error">Switched off: set <code>GK_PIN_REQUEST_NUMBER</code> and <code>GK_SMS_HOOK_SECRET</code>.</p>
+  {% if not phone_webhook_enabled or not sms_hook_enabled %}
+    <p class="flash flash--error">Switched off: set <code>GK_PHONE_WEBHOOK_URL</code> and <code>GK_SMS_HOOK_SECRET</code>.</p>
   {% endif %}
   <p class="muted" style="margin:0">
-    Residents SMS <strong>GK PIN</strong> to your phone. MacroDroid forwards it here and texts
-    the one-time code back to the sender. Nothing to approve.
+    A resident taps “Send me a code”; your phone (MacroDroid) fetches it from the site and SMSes it
+    to their number. Max 90 a day. Nothing to approve.
   </p>
 </section>
 
 <section class="card">
-  <h2>Recent SMS forwards</h2>
-  {% if not sms_hook_enabled %}
-    <p class="muted" style="margin:0">Switched off: set <code>GK_SMS_HOOK_SECRET</code>.</p>
-  {% elif not hook_events %}
-    <p class="muted" style="margin:0">Your phone hasn't forwarded any SMS yet. Send “GK PIN” to your number from another phone to test.</p>
+  <h2>Recent phone activity</h2>
+  {% if not hook_events %}
+    <p class="muted" style="margin:0">Your phone hasn't contacted the site yet.</p>
   {% else %}
     <p class="muted" style="margin:0 0 .4rem;font-size:.85rem">Each time MacroDroid on your phone calls the site.</p>
     <ul style="list-style:none;padding:0;margin:0;font-size:.9rem">
       {% for e in hook_events %}
         <li style="padding:.3rem 0;border-bottom:1px solid var(--line)">
           {{ e.ts | as_time12 }} · <strong>{{ e.result }}</strong>
-          {% if e.sender_last4 %} · from …{{ e.sender_last4 }}{% endif %}
+          {% if e.sender_last4 %} · …{{ e.sender_last4 }}{% endif %}
         </li>
       {% endfor %}
     </ul>
     <p class="muted" style="margin:.4rem 0 0;font-size:.8rem">
-      <strong>code sent</strong> = code returned for MacroDroid to SMS back ·
-      <strong>bad signature</strong> = wrong secret in the X-Hook-Token header ·
-      <strong>ignored: no GK PIN</strong> = the SMS text didn't reach the site, or didn't say GK PIN ·
-      <strong>phone limit</strong> = 3 codes a day per number
+      <strong>number fetched</strong> then <strong>code sent</strong> = working ·
+      <strong>bad token</strong> = wrong X-Hook-Token header ·
+      <strong>nothing to send</strong> = phone woke up but no code was waiting (normal for “Test actions”)
     </p>
   {% endif %}
 </section>

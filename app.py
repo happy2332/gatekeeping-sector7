@@ -7,6 +7,8 @@ import os
 import re
 import secrets
 import sqlite3
+import threading
+import urllib.request
 from datetime import datetime, timedelta, timezone
 from functools import wraps
 from flask import (
@@ -47,27 +49,30 @@ app.config.update(
 # ---- Resident profiles: phone number + PIN ---------------------------------
 # A profile is a phone number; it owns every house whose `phone` matches.
 # Every sign-in is phone + PIN. Only to set a first PIN (or reset a forgotten
-# one) does the resident prove the number is theirs: they SMS "GK PIN" from
-# that phone to PIN_REQUEST_NUMBER (the admin's Android phone). MacroDroid on
-# that phone forwards the SMS to /hooks/sms; the server makes a one-time code
-# for the *sender's* number (set by the phone network) and returns it as the
-# reply text, which MacroDroid SMSes back to the sender.
-# PIN_REQUEST_NUMBER is digits with country code (e.g. 9198XXXXXXXX). Unset =
-# feature switched off (fail closed). Kept out of the repo on purpose.
+# one) does the resident prove the number is theirs: they tap "Send me a code"
+# and a one-time code is SMSed *from the admin's Android phone* to that number.
+# How it gets there: the site pings PHONE_WEBHOOK_URL (MacroDroid's
+# "Webhook (URL)" trigger, carries no data); the macro then fetches the number
+# (/hooks/outbox/next) and the message (/hooks/outbox/text) from the site with
+# the X-Hook-Token secret and sends the SMS from the admin's SIM.
+# PIN_REQUEST_NUMBER (digits with country code) is only shown as "the code
+# comes from". All of this is kept out of the repo; unset = switched off.
 PIN_REQUEST_NUMBER = re.sub(r"\D", "", os.environ.get("GK_PIN_REQUEST_NUMBER", ""))
+PHONE_WEBHOOK_URL = os.environ.get("GK_PHONE_WEBHOOK_URL", "")
 RESIDENT_SESSION_DAYS = 90
 app.permanent_session_lifetime = timedelta(days=RESIDENT_SESSION_DAYS)
 PIN_MAX_FAILS = 5                     # wrong PINs in a row before a 15-minute lock
 PIN_LOCK_MINUTES = 15
 PIN_MAX_FAILS_PER_DAY = 10            # 4-digit PINs: cap guesses at 10/day → 24h lock
-OTP_KEYWORD_RE = re.compile(r"\bGK\s*PIN\b", re.IGNORECASE)
 OTP_TTL_MINUTES = 10
 OTP_MAX_ATTEMPTS = 5                  # wrong guesses before a code is burned
+OTP_COOLDOWN_SECONDS = 60             # one code per number per minute
 OTPS_PER_PHONE_PER_DAY = 3
-OTP_REPLIES_PER_DAY = 50              # global cap on reply SMS from the admin's phone
+OTPS_PER_IP_PER_DAY = 10
+OTP_SMS_PER_DAY = 90                  # global cap on SMS sent from the admin's phone
+OTP_CLAIM_SECONDS = 120               # a fetched-but-unconfirmed SMS can be fetched again after this
 OTP_SET_PIN_WINDOW_MINUTES = 15       # after a correct code, this long to choose a PIN
-# /hooks/sms auth: X-Hook-Token = the secret (MacroDroid), or X-Signature =
-# HMAC-SHA256(secret, raw body) in lowercase hex. Unset secret = endpoint off.
+# /hooks/outbox/* auth: X-Hook-Token header = this secret. Unset = endpoints off.
 SMS_HOOK_SECRET = os.environ.get("GK_SMS_HOOK_SECRET", "")
 SMS_HOOK_MAX_AGE_HOURS = 24           # ignore forwarded SMS older than this (replays)
 
@@ -331,6 +336,11 @@ def init_db():
         CREATE INDEX IF NOT EXISTS idx_pin_failures_phone ON pin_failures(phone, ts);
         """
     )
+    # otp_codes columns for the phone-sends-the-SMS outbox.
+    cols = {row[1] for row in db.execute("PRAGMA table_info(otp_codes)").fetchall()}
+    for col in ("ip TEXT", "sms_text TEXT", "claimed_at TEXT", "sent_at TEXT"):
+        if col.split()[0] not in cols:
+            db.execute(f"ALTER TABLE otp_codes ADD COLUMN {col}")   # sms_text: cleared once sent
     # Normalise legacy house phones so they match resident profiles.
     for row in db.execute("SELECT id, phone FROM houses").fetchall():
         norm = normalize_phone(row[1])
@@ -1099,25 +1109,47 @@ def _otp_hash(phone, code):
                     f"{phone}:{code}".encode(), hashlib.sha256).hexdigest()
 
 
-def _issue_otp(db, phone):
-    """New 6-digit code for `phone`, or None when a limit is hit.
-    Any earlier unused code for the phone stops working."""
+def _issue_otp(db, phone, ip):
+    """Queue a new 6-digit code SMS for `phone`. Returns an error message, or
+    None on success. Any earlier unused code for the phone stops working."""
     day_ago = _ts_plus(days=-1)
+    last = db.execute("SELECT MAX(created_at) m FROM otp_codes WHERE phone = ?", (phone,)).fetchone()["m"]
+    if last and last >= _ts_plus(seconds=-OTP_COOLDOWN_SECONDS):
+        return "A code was just sent. Wait a minute before asking again."
     n_phone = db.execute("SELECT COUNT(*) c FROM otp_codes WHERE phone = ? AND created_at >= ?",
                          (phone, day_ago)).fetchone()["c"]
-    if n_phone >= OTPS_PER_PHONE_PER_DAY:
-        return None, "phone limit"
-    n_all = db.execute("SELECT COUNT(*) c FROM otp_codes WHERE created_at >= ?",
-                       (day_ago,)).fetchone()["c"]
-    if n_all >= OTP_REPLIES_PER_DAY:
-        return None, "daily limit"
+    n_ip = db.execute("SELECT COUNT(*) c FROM otp_codes WHERE ip = ? AND created_at >= ?",
+                      (ip, day_ago)).fetchone()["c"]
+    if n_phone >= OTPS_PER_PHONE_PER_DAY or n_ip >= OTPS_PER_IP_PER_DAY:
+        return "Too many codes today. Please try again tomorrow."
+    n_all = db.execute("SELECT COUNT(*) c FROM otp_codes WHERE created_at >= ?", (day_ago,)).fetchone()["c"]
+    if n_all >= OTP_SMS_PER_DAY:
+        return "We can't send more codes today. Please try again tomorrow."
     now = now_ist_str()
     code = f"{secrets.randbelow(10**6):06d}"
-    db.execute("UPDATE otp_codes SET used_at = ? WHERE phone = ? AND used_at IS NULL", (now, phone))
-    db.execute("INSERT INTO otp_codes (phone, code_hash, created_at, expires_at) VALUES (?, ?, ?, ?)",
-               (phone, _otp_hash(phone, code), now, _ts_plus(minutes=OTP_TTL_MINUTES)))
+    text = f"Your Gatekeeper code is {code}. Valid {OTP_TTL_MINUTES} minutes. Don't share it."
+    db.execute("UPDATE otp_codes SET used_at = ?, sms_text = NULL WHERE phone = ? AND used_at IS NULL",
+               (now, phone))
+    db.execute("INSERT INTO otp_codes (phone, code_hash, created_at, expires_at, ip, sms_text) "
+               "VALUES (?, ?, ?, ?, ?, ?)",
+               (phone, _otp_hash(phone, code), now, _ts_plus(minutes=OTP_TTL_MINUTES), ip, text))
     db.commit()
-    return code, None
+    _ping_phone()
+    return None
+
+
+def _ping_phone():
+    """Wake the admin's phone. No data in the ping; the phone fetches the SMS
+    from us over an authenticated call. Fire-and-forget in the background."""
+    if not PHONE_WEBHOOK_URL:
+        return
+
+    def go():
+        try:
+            urllib.request.urlopen(PHONE_WEBHOOK_URL, timeout=10).close()
+        except Exception as exc:  # phone wake-up is best effort; logged for the admin
+            app.logger.warning("phone webhook failed: %s", type(exc).__name__)
+    threading.Thread(target=go, daemon=True).start()
 
 
 def _check_otp(db, phone, code):
@@ -1232,23 +1264,29 @@ def resident_logout():
 
 @app.route("/me/get-pin", methods=["GET", "POST"])
 def get_pin():
-    enabled = bool(PIN_REQUEST_NUMBER and SMS_HOOK_SECRET)
-    ctx = dict(enabled=enabled, admin_number=PIN_REQUEST_NUMBER, keyword="GK PIN",
-               ttl=OTP_TTL_MINUTES)
+    enabled = bool(SMS_HOOK_SECRET and PHONE_WEBHOOK_URL)
+    ctx = dict(enabled=enabled, admin_number=PIN_REQUEST_NUMBER, ttl=OTP_TTL_MINUTES)
     if request.method == "POST" and enabled:
         raw_phone = request.form.get("phone", "")
         phone = normalize_phone(raw_phone)
-        code = re.sub(r"\s", "", request.form.get("code", ""))
         if not phone:
             flash(PHONE_ERROR, "error")
-            return render_template("me_get_pin.html", phone=raw_phone, **ctx)
+            return render_template("me_get_pin.html", phone=raw_phone, sent=False, **ctx)
+        if request.form.get("action") == "send":
+            problem = _issue_otp(get_db(), phone, client_ip())
+            if problem:
+                flash(problem, "error")
+            else:
+                flash(f"Code sent by SMS to {filter_phone(phone)}. It can take a minute.", "ok")
+            return render_template("me_get_pin.html", phone=raw_phone, sent=not problem, **ctx)
+        code = re.sub(r"\s", "", request.form.get("code", ""))
         if not _check_otp(get_db(), phone, code):
-            flash("That code is wrong or has expired. SMS GK PIN again for a new one.", "error")
-            return render_template("me_get_pin.html", phone=raw_phone, **ctx)
+            flash("That code is wrong or has expired. Tap “Send me a code” for a new one.", "error")
+            return render_template("me_get_pin.html", phone=raw_phone, sent=True, **ctx)
         session["otp_phone"] = phone
         session["otp_verified_at"] = now_ist_str()
         return redirect(url_for("set_pin"))
-    return render_template("me_get_pin.html", phone="", **ctx)
+    return render_template("me_get_pin.html", phone="", sent=False, **ctx)
 
 
 @app.route("/me/set-pin", methods=["GET", "POST"])
@@ -1402,58 +1440,70 @@ def me_vehicle_delete(vehicle_id):
     return redirect(url_for("me"))
 
 
-@app.post("/hooks/sms")
-def sms_hook():
-    """Forwarded SMS from the admin's phone. If it says GK PIN, reply (as plain
-    text, which MacroDroid SMSes back to the sender) with a one-time code for
-    the sender's number. Empty body = send nothing."""
-    result, reply, status = _sms_hook_inner()
-    if status != 404:  # nothing to record while the feature is switched off
-        db = get_db()
-        db.execute("INSERT INTO hook_events (ts, result, sender_last4, code) VALUES (?, ?, ?, NULL)",
-                   (now_ist_str(), result[:60], g.get("hook_sender_last4")))
-        db.execute("DELETE FROM hook_events WHERE id NOT IN (SELECT id FROM hook_events ORDER BY id DESC LIMIT 50)")
-        db.commit()
-    resp = app.response_class(reply, status=status, mimetype="text/plain")
+def _hook_authorised():
+    token = request.headers.get("X-Hook-Token", "").strip()
+    return bool(SMS_HOOK_SECRET) and bool(token) and hmac.compare_digest(
+        SMS_HOOK_SECRET.encode(), token.encode())
+
+
+def _hook_log(result, phone=None):
+    db = get_db()
+    db.execute("INSERT INTO hook_events (ts, result, sender_last4, code) VALUES (?, ?, ?, NULL)",
+               (now_ist_str(), result[:60], phone[-4:] if phone else None))
+    db.execute("DELETE FROM hook_events WHERE id NOT IN (SELECT id FROM hook_events ORDER BY id DESC LIMIT 50)")
+    db.commit()
+
+
+def _plain(text, status=200):
+    resp = app.response_class(text, status=status, mimetype="text/plain")
     resp.headers["Cache-Control"] = "no-store"
     return resp
 
 
-def _sms_hook_inner():
-    """-> (result for the admin log, reply text, HTTP status)"""
-    if not SMS_HOOK_SECRET or not PIN_REQUEST_NUMBER:
-        return "disabled", "", 404
-    raw = request.get_data()
-    sig = request.headers.get("X-Signature", "").strip().lower()
-    token = request.headers.get("X-Hook-Token", "").strip()
-    expected = hmac.new(SMS_HOOK_SECRET.encode(), raw, hashlib.sha256).hexdigest()
-    signed_ok = bool(sig) and hmac.compare_digest(expected, sig)
-    token_ok = bool(token) and hmac.compare_digest(SMS_HOOK_SECRET.encode(), token.encode())
-    if not (signed_ok or token_ok):
-        return "bad signature", "", 401
-    # JSON (strict=False tolerates raw newlines MacroDroid's magic text inserts) or form fields.
-    try:
-        data = json.loads(raw.decode("utf-8"), strict=False) if raw.strip() else {}
-    except (ValueError, UnicodeDecodeError):
-        data = {}
-    if not isinstance(data, dict):
-        data = {}
-    for key in ("from", "text"):
-        if not data.get(key):
-            data[key] = request.values.get(key, "")
-    raw_from = str(data.get("from", ""))
-    sender = normalize_phone(raw_from)
-    g.hook_sender_last4 = (sender or re.sub(r"\D", "", raw_from))[-4:] or None
-    if not OTP_KEYWORD_RE.search(str(data.get("text", ""))):
-        return "ignored: no GK PIN", "", 200
-    if not sender:
-        return "ignored: not an Indian mobile", "", 200
-    code, why = _issue_otp(get_db(), sender)
-    if not code:
-        return f"ignored: {why}", "", 200
-    return ("code sent",
-            f"Your Gatekeeper code is {code}. Valid {OTP_TTL_MINUTES} minutes. Don't share it.",
-            200)
+@app.route("/hooks/outbox/next", methods=["GET", "POST"])
+def outbox_next():
+    """Admin's phone asks: who should I text? -> '+91XXXXXXXXXX' or empty."""
+    if not SMS_HOOK_SECRET:
+        return _plain("", 404)
+    if not _hook_authorised():
+        _hook_log("bad token")
+        return _plain("", 401)
+    db = get_db()
+    now = now_ist_str()
+    row = db.execute(
+        "SELECT * FROM otp_codes WHERE sms_text IS NOT NULL AND sent_at IS NULL AND used_at IS NULL "
+        "AND expires_at > ? AND (claimed_at IS NULL OR claimed_at < ?) ORDER BY id LIMIT 1",
+        (now, _ts_plus(seconds=-OTP_CLAIM_SECONDS))).fetchone()
+    if not row:
+        _hook_log("nothing to send")
+        return _plain("")
+    db.execute("UPDATE otp_codes SET claimed_at = ? WHERE id = ?", (now, row["id"]))
+    db.commit()
+    _hook_log("number fetched", row["phone"])
+    return _plain(row["phone"])
+
+
+@app.route("/hooks/outbox/text", methods=["GET", "POST"])
+def outbox_text():
+    """Admin's phone asks: what do I text to ?to=…? -> message (then forgotten) or empty."""
+    if not SMS_HOOK_SECRET:
+        return _plain("", 404)
+    if not _hook_authorised():
+        _hook_log("bad token")
+        return _plain("", 401)
+    phone = normalize_phone(request.values.get("to", ""))
+    db = get_db()
+    row = db.execute(
+        "SELECT * FROM otp_codes WHERE phone = ? AND sms_text IS NOT NULL AND sent_at IS NULL "
+        "AND used_at IS NULL AND claimed_at IS NOT NULL AND expires_at > ? ORDER BY id DESC LIMIT 1",
+        (phone, now_ist_str())).fetchone() if phone else None
+    if not row:
+        _hook_log("no message for that number", phone)
+        return _plain("")
+    db.execute("UPDATE otp_codes SET sent_at = ?, sms_text = NULL WHERE id = ?", (now_ist_str(), row["id"]))
+    db.commit()
+    _hook_log("code sent", phone)
+    return _plain(row["sms_text"])
 
 
 def _safe_next():
@@ -1515,7 +1565,7 @@ def admin():
     hook_events = db.execute("SELECT * FROM hook_events ORDER BY id DESC LIMIT 8").fetchall()
     return render_template("admin.html", stats=stats, hook_events=hook_events,
                            sms_hook_enabled=bool(SMS_HOOK_SECRET),
-                           pin_request_number=PIN_REQUEST_NUMBER)
+                           phone_webhook_enabled=bool(PHONE_WEBHOOK_URL))
 
 
 @app.route("/admin/vehicles/<int:vehicle_id>/edit", methods=["GET", "POST"])

@@ -1,10 +1,12 @@
-"""Resident profile tests: SMS "GK PIN" → one-time code → set PIN → profile,
+"""Resident profile tests: "Send me a code" → admin's phone SMSes a one-time
+code → set PIN → profile,
 plus the abuse cases (someone else's number, other people's houses, guessing
 PINs and codes, stale sessions, open redirects).
 
 Needs a fresh server with GK_PIN_REQUEST_NUMBER and GK_SMS_HOOK_SECRET set, e.g.:
   GK_DB=/tmp/gk_test.db PORT=5058 ADMIN_PASSWORD=admin GUARD_PASSWORD=guard \
-  GK_PIN_REQUEST_NUMBER=919999900000 GK_SMS_HOOK_SECRET=test-hook-secret .venv/bin/python app.py
+  GK_PIN_REQUEST_NUMBER=919999900000 GK_SMS_HOOK_SECRET=test-hook-secret \
+  GK_PHONE_WEBHOOK_URL=http://127.0.0.1:5998/wake .venv/bin/python app.py
 """
 import http.cookiejar
 import json
@@ -65,18 +67,33 @@ def section(t):
     print(f"\n--- {t} ---")
 
 
-import hashlib, hmac, sqlite3
+import sqlite3
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
 HOOK_SECRET = os.environ.get("GK_SMS_HOOK_SECRET", "test-hook-secret")
+DB = os.environ.get("GK_DB", "/tmp/gk_test.db")
+WAKES = []
 
 
-def hook_raw(raw, token=HOOK_SECRET, sig=None, ctype="application/json"):
-    """POST to /hooks/sms like MacroDroid; returns (status, reply text)."""
-    r = urllib.request.Request(BASE + "/hooks/sms", data=raw, method="POST")
-    r.add_header("Content-Type", ctype)
+class _Phone(BaseHTTPRequestHandler):
+    """Stands in for MacroDroid's webhook trigger: records each wake-up."""
+    def do_GET(self):
+        WAKES.append(self.path)
+        self.send_response(200)
+        self.end_headers()
+
+    def log_message(self, *a):
+        pass
+
+
+threading.Thread(target=HTTPServer(("127.0.0.1", 5998), _Phone).serve_forever, daemon=True).start()
+
+
+def phone_call(path, token=HOOK_SECRET):
+    """The admin's phone calling /hooks/outbox/*; returns (status, text)."""
+    r = urllib.request.Request(BASE + path)
     if token is not None:
         r.add_header("X-Hook-Token", token)
-    if sig is not None:
-        r.add_header("X-Signature", sig)
     try:
         with urllib.request.urlopen(r, timeout=10) as resp:
             return resp.status, resp.read().decode()
@@ -84,22 +101,42 @@ def hook_raw(raw, token=HOOK_SECRET, sig=None, ctype="application/json"):
         return e.code, e.read().decode()
 
 
-def sms(sender, text="GK PIN", **kw):
-    return hook_raw(json.dumps({"from": sender, "text": text}).encode(), **kw)
+def phone_sends():
+    """What MacroDroid does after a wake-up: fetch number, then message."""
+    _, to = phone_call("/hooks/outbox/next")
+    if not to:
+        return None, None
+    _, text = phone_call("/hooks/outbox/text?to=" + urllib.parse.quote(to))
+    return to, text
 
 
-def code_in(reply):
-    m = re.search(r"\b(\d{6})\b", reply)
+def code_in(text):
+    m = re.search(r"\b(\d{6})\b", text or "")
     return m.group(1) if m else None
 
 
-def get_code(phone):
-    """Resident SMSes GK PIN from `phone`; returns the code texted back."""
-    return code_in(sms(phone)[1])
+def unthrottle():
+    """Age earlier codes past the 1-minute cooldown and per-IP count (tests all come from one IP)."""
+    dbc = sqlite3.connect(DB)
+    dbc.execute("UPDATE otp_codes SET created_at = datetime(created_at, '-61 seconds'), ip = 'old'")
+    dbc.commit()
+    dbc.close()
+
+
+def send_code(c, phone):
+    return c.post("/me/get-pin", {"phone": phone, "action": "send"})
+
+
+def get_code(phone, c=None):
+    """Resident taps Send me a code; the phone delivers it; returns the code."""
+    unthrottle()
+    send_code(c or Client(), phone)
+    to, text = phone_sends()
+    return code_in(text)
 
 
 def verify(c, phone, code, follow=True):
-    return c.post("/me/get-pin", {"phone": phone, "code": code}, follow=follow)
+    return c.post("/me/get-pin", {"phone": phone, "code": code, "action": "verify"}, follow=follow)
 
 
 admin = Client()
@@ -130,24 +167,48 @@ check("staff Find still shows owner + phone", "Ramesh Kumar" in body and "+91 98
 
 section("GET-PIN PAGE")
 _, body, _, _ = anon.get("/me/get-pin")
-check("shows the number to SMS and the keyword, copyable",
-      "+91 99999 00000" in body and 'data-copy="+919999900000"' in body and 'data-copy="GK PIN"' in body)
-check("no SMS-app button / WhatsApp link", "href=\"sms:" not in body and "wa.me" not in body)
-check("has phone + code form", 'name="code"' in body and 'name="phone"' in body)
+check("has a Send me a code button", "Send me a code" in body and 'name="phone"' in body)
+check("says which number the SMS comes from", "+91 99999 00000" in body)
+check("no SMS-it-yourself instructions any more", "GK PIN" not in body and 'href="sms:' not in body)
 _, body, _, _ = anon.get("/me/login")
 check("sign-in links to Get my PIN", "/me/get-pin" in body)
 for old in ("/me/pin-request", "/me/pin-request/wait", "/admin/pin/1234-5678"):
     st, _, _, _ = admin.get(old, follow=False)
     check(f"old route {old} is gone", st == 404, st)
+st, _, _, _ = Client().post("/hooks/sms", {"from": "+919810000512", "text": "GK PIN"})
+check("old inbound SMS hook is gone", st in (404, 405), st)
 
 section("FIRST PIN: HAPPY PATH")
 alice = Client()  # owner of 512
 st, _, loc, _ = alice.get("/me/set-pin", follow=False)
 check("cannot set PIN without a verified code", st in (301, 302) and "/me/get-pin" in loc, f"{st} {loc}")
-st, reply = sms("+919810000512", "gk pin")
-code = code_in(reply)
-check("GK PIN (any case) → reply text with a 6-digit code", st == 200 and bool(code) and "Gatekeeper" in reply, reply)
-check("reply doesn't contain the trigger phrase (no SMS loop)", "GK PIN" not in reply.upper())
+n_wakes = len(WAKES)
+_, body, _, _ = send_code(alice, "98100 00512")
+check("tap Send → 'code sent' + code box", "Code sent by SMS to +91 98100 00512" in body and 'name="code"' in body)
+import time
+for _ in range(20):
+    if len(WAKES) > n_wakes:
+        break
+    time.sleep(0.1)
+check("site wakes the phone (no data in the ping)", len(WAKES) == n_wakes + 1 and WAKES[-1] == "/wake", WAKES)
+st, body = phone_call("/hooks/outbox/next", token="wrong")
+check("phone: wrong token → 401, nothing revealed", st == 401 and body == "", (st, body))
+st, body = phone_call("/hooks/outbox/next", token=None)
+check("phone: no token → 401", st == 401, st)
+st, body = phone_call("/hooks/outbox/text?to=%2B919810000512", token="wrong")
+check("phone: wrong token on text → 401", st == 401 and body == "", (st, body))
+st, body = phone_call("/hooks/outbox/text?to=%2B919810000512")
+check("text before number fetched → empty (must claim first)", st == 200 and body == "", (st, body))
+to, text = phone_sends()
+code = code_in(text)
+check("phone gets the number, then the message", to == "+919810000512" and bool(code) and "Gatekeeper" in text, (to, text))
+check("queue now empty", phone_sends() == (None, None))
+st, body = phone_call("/hooks/outbox/text?to=%2B919810000512")
+check("message can't be fetched twice", body == "", body)
+dbc = sqlite3.connect(DB)
+check("code text not kept after sending",
+      dbc.execute("SELECT COUNT(*) FROM otp_codes WHERE sms_text IS NOT NULL").fetchone()[0] == 0)
+dbc.close()
 _, body, _, _ = verify(alice, "9810000512", "000000" if code != "000000" else "111111")
 check("wrong code refused", "wrong or has expired" in body)
 _, body, _, _ = verify(Client(), "9810000513", code)
@@ -172,36 +233,56 @@ st, _, _, _ = alice.post("/me/set-pin", {"pin": "5555", "pin2": "5555"}, follow=
 check("verification can't be reused to set another PIN", st in (301, 302))
 
 section("SOMEONE ELSE'S NUMBER")
-# Mallory knows Sunita's number but can only SMS from her own phone:
-# the code goes to Mallory's own number and works only for it.
+# Mallory asks for Sunita's number: the SMS goes to Sunita's phone, not Mallory.
 mallory = Client()
-code_m = get_code("+919810000999")
-_, body, _, _ = verify(mallory, "9810000513", code_m)
-check("own code can't unlock a neighbour's number", "wrong or has expired" in body)
+unthrottle()
+send_code(mallory, "9810000513")
+to, text = phone_sends()
+check("code is sent to the number typed, i.e. the real owner", to == "+919810000513")
+for guess in ("000000", "123456", "999999"):
+    verify(mallory, "9810000513", guess)
 st, _, _, _ = mallory.get("/me/set-pin", follow=False)
-check("…and gives no set-PIN access", st in (301, 302))
+check("without that SMS Mallory gets no set-PIN access", st in (301, 302))
 
 section("CODE GUESSING + EXPIRY")
-code_s = get_code("+919810000513")
+code_s = get_code("9810000513")
 g_client = Client()
 for i in range(5):
-    wrong = f"{(int(code_s) + 1 + i) % 10**6:06d}"
-    verify(g_client, "9810000513", wrong)
+    verify(g_client, "9810000513", f"{(int(code_s) + 1 + i) % 10**6:06d}")
 _, body, _, _ = verify(g_client, "9810000513", code_s)
 check("5 wrong guesses burn the code (right one then fails)", "wrong or has expired" in body)
-code_s2 = get_code("+919810000513")
-dbc = sqlite3.connect(os.environ.get("GK_DB", "/tmp/gk_test.db"))
+code_s2 = get_code("9810000513")
+dbc = sqlite3.connect(DB)
 dbc.execute("UPDATE otp_codes SET expires_at = '2000-01-01 00:00:00' WHERE phone = '+919810000513' AND used_at IS NULL")
 dbc.commit()
+dbc.close()
 _, body, _, _ = verify(Client(), "9810000513", code_s2)
 check("expired code refused", "wrong or has expired" in body)
-c_old = get_code("+919810000516")
-c_new = get_code("+919810000516")
+c_old = get_code("9810000516")
+c_new = get_code("9810000516")
 _, body, _, _ = verify(Client(), "9810000516", c_old)
 check("asking again replaces the earlier code", "wrong or has expired" in body or c_old == c_new)
 _, _, loc, _ = verify(Client(), "9810000516", c_new, follow=False)
 check("newest code works", "/me/set-pin" in loc, loc)
+# Unsent codes expire too: the phone never sends a stale code.
+unthrottle()
+send_code(Client(), "9810000518")
+dbc = sqlite3.connect(DB)
+dbc.execute("UPDATE otp_codes SET expires_at = '2000-01-01 00:00:00' WHERE phone = '+919810000518'")
+dbc.commit()
 dbc.close()
+check("phone never sends an expired code", phone_sends() == (None, None))
+# A fetched number whose message never got picked up is re-offered after 2 minutes.
+unthrottle()
+send_code(Client(), "9810000519")
+st, to = phone_call("/hooks/outbox/next")
+check("claimed number isn't handed out twice at once", to == "+919810000519" and phone_call("/hooks/outbox/next")[1] == "")
+dbc = sqlite3.connect(DB)
+dbc.execute("UPDATE otp_codes SET claimed_at = datetime(claimed_at, '-3 minutes') WHERE phone = '+919810000519'")
+dbc.commit()
+dbc.close()
+to, text = phone_sends()
+check("…but is retried if the phone didn't finish", to == "+919810000519" and code_in(text), (to, text))
 
 section("PROFILE EDITS + AUTHORISATION")
 _, body, _, _ = alice.get("/me")
@@ -254,7 +335,7 @@ check("already-signed-in device stays signed in during lockout", "House 512" in 
 
 section("PIN RESET SIGNS OUT OLD DEVICES")
 carol = Client()
-verify(carol, "9810000512", get_code("+919810000512"))
+verify(carol, "9810000512", get_code("9810000512"))
 carol.post("/me/set-pin", {"pin": "7391", "pin2": "7391"})
 st, _, loc, _ = bob.get("/me", follow=False)
 check("old device signed out after PIN reset", st in (301, 302) and "/me/login" in loc, f"{st} {loc}")
@@ -274,47 +355,52 @@ check("day-long lock (not just 15 min)", locked is not None and locked[:10] != b
       dbc.execute("SELECT julianday(?) - julianday('now', '+330 minutes')", (locked,)).fetchone()[0] > 0.9, locked)
 dbc.close()
 
-section("SMS HOOK AUTH + PARSING")
-st, body = sms("+919810000520", token="wrong")
-check("wrong token rejected (401), empty reply", st == 401 and body == "", (st, body))
-st, body = sms("+919810000520", token=None)
-check("no token rejected (401)", st == 401, st)
-raw = json.dumps({"from": "+919810000520", "text": "GK PIN"}).encode()
-st, body = hook_raw(raw, token=None, sig=hmac.new(HOOK_SECRET.encode(), raw, hashlib.sha256).hexdigest())
-check("HMAC signature also accepted", st == 200 and code_in(body), (st, body))
-st, body = hook_raw(raw, token=None, sig="0" * 64)
-check("bad HMAC rejected", st == 401, st)
-# MacroDroid pastes the SMS text as-is, so the JSON can contain a raw newline.
-st, body = hook_raw(b'{"from":"+919810000521","text":"Hi\nGK PIN\nthanks"}')
-check("raw-newline JSON with GK PIN inside works", code_in(body), body)
-form = urllib.parse.urlencode({"from": "09810000522", "text": "Gk Pin"}).encode()
-st, body = hook_raw(form, ctype="application/x-www-form-urlencoded")
-check("form-encoded body, 0-prefixed sender works", code_in(body), body)
-st, body = sms("+919810000523", "hello there")
-check("unrelated SMS: 200 with empty reply", st == 200 and body == "", (st, body))
-st, body = sms("VM-HDFCBK", "GK PIN")
-check("non-mobile sender: empty reply", st == 200 and body == "", (st, body))
-st, body = sms("+12025550100", "GK PIN")
-check("foreign number: empty reply", st == 200 and body == "", (st, body))
-
 section("RATE LIMITS")
-replies = [sms("+919810000777")[1] for _ in range(4)]
-check("3 codes per phone per day, 4th gets empty reply",
-      all(code_in(r) for r in replies[:3]) and replies[3] == "", replies)
-dbc = sqlite3.connect(os.environ.get("GK_DB", "/tmp/gk_test.db"))
-n = dbc.execute("SELECT COUNT(*) FROM otp_codes").fetchone()[0]
-dbc.executemany("INSERT INTO otp_codes (phone, code_hash, created_at, expires_at, used_at) "
-                "VALUES ('+919000000000', 'x', datetime('now', '+330 minutes'), '2000-01-01', 'x')",
-                [()] * max(0, 50 - n))
+spam = Client()
+unthrottle()
+_, body, _, _ = send_code(spam, "9810000777")
+_, body, _, _ = send_code(spam, "9810000777")
+check("1 code per number per minute", "Wait a minute" in body)
+phone_sends()
+for _ in range(2):
+    unthrottle()
+    send_code(spam, "9810000777")
+    phone_sends()
+dbc = sqlite3.connect(DB)
+dbc.execute("UPDATE otp_codes SET created_at = datetime(created_at, '-61 seconds')")  # keep ip
 dbc.commit()
 dbc.close()
-st, body = sms("+919810000778")
-check("global cap of 50 reply SMS a day", st == 200 and body == "", (st, body))
+_, body, _, _ = send_code(spam, "9810000777")
+check("3 codes per number per day, 4th refused", "Too many codes today" in body)
+check("…and nothing queued for the phone", phone_sends() == (None, None))
+unthrottle()
+ip_client = Client()
+dbc = sqlite3.connect(DB)
+dbc.executemany("INSERT INTO otp_codes (phone, code_hash, created_at, expires_at, ip, used_at) "
+                "VALUES ('+919000000001', 'x', datetime('now', '+330 minutes', '-5 minutes'), '2000-01-01', '127.0.0.1', 'x')",
+                [()] * 10)
+dbc.commit()
+_, body, _, _ = send_code(ip_client, "9810000780")
+check("10 codes per internet connection per day", "Too many codes today" in body)
+dbc.execute("UPDATE otp_codes SET ip = 'old'")
+n = dbc.execute("SELECT COUNT(*) FROM otp_codes WHERE created_at >= datetime('now', '+330 minutes', '-1 day')").fetchone()[0]
+dbc.executemany("INSERT INTO otp_codes (phone, code_hash, created_at, expires_at, ip, used_at) "
+                "VALUES ('+919000000000', 'x', datetime('now', '+330 minutes', '-5 minutes'), '2000-01-01', 'old', 'x')",
+                [()] * max(0, 89 - n))
+dbc.commit()
+dbc.close()
+_, body, _, _ = send_code(Client(), "9810000781")
+check("90th SMS of the day still allowed", "Code sent" in body, body[:200])
+phone_sends()
+unthrottle()
+_, body, _, _ = send_code(Client(), "9810000782")
+check("91st refused (90/day from your phone)", "can't send more codes today" in body or "can&#39;t send more codes today" in body)
 
 section("ADMIN")
 _, body, _, _ = admin.get("/admin")
-check("admin shows recent SMS forwards", "Recent SMS forwards" in body and "code sent" in body and "bad signature" in body)
-check("admin log never shows codes", not re.search(r"\b\d{6}\b", body.split("Recent SMS forwards")[1].split("</section>")[0]))
+panel = body.split("Recent phone activity")[1].split("</section>")[0]
+check("admin shows recent phone activity", "number fetched" in panel and "code sent" in panel and "bad token" in panel)
+check("admin log never shows codes", not re.search(r"\b\d{6}\b", panel))
 check("no approval queue any more", "Review &amp; approve" not in body and "/admin/pin-requests/" not in body)
 
 section("OPEN REDIRECT")
