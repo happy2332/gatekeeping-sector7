@@ -32,7 +32,7 @@
         <tr>
           <td data-label="Vehicle"><strong>{{ v.plate }}</strong></td>
           <td data-label="House">{{ v.house_number }}</td>
-          <td data-label="Floor">{{ floor_labels.get(v.house_floor, v.house_floor) }}</td>
+          <td data-label="Floor">{{ floor_labels.get(v.house_floor, v.house_floor) if v.house_floor else "—" }}</td>
           <td data-label="Owner">{{ v.owner_name }}</td>
           <td data-label="Phone" class="muted">
             {% if v.phone and phone_visible(v) %}

@@ -1,72 +1,122 @@
 {% extends "base.html" %}
 {% block title %}My profile{% endblock %}
 {% block content %}
-<section class="card">
-  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:.5rem">
+<style>
+  .req { color: var(--out); font-weight: 700; }
+  .pf-row { display:flex; justify-content:space-between; gap:1rem; padding:.6rem 0; border-bottom:1px solid var(--line); }
+  .pf-row:last-child { border-bottom:0; }
+  .pf-k { color: var(--muted, #6b7280); }
+  .pf-v { font-weight:600; text-align:right; }
+  .veh { display:flex; gap:.5rem; margin-bottom:.5rem; }
+  .veh input { flex:1; text-transform:uppercase; }
+  .veh input::placeholder { text-transform:none; }
+  .veh button { flex:0 0 auto; padding:.4rem .8rem; }
+</style>
+
+<section class="card" style="max-width:520px;margin:1rem auto">
+  <div style="display:flex;justify-content:space-between;align-items:center;gap:.5rem">
     <h1 style="margin:0">My profile</h1>
-    <form method="post" action="{{ url_for('resident_logout') }}"><button class="link">sign out</button></form>
+    {% if not edit %}
+      <a class="btn" href="{{ url_for('me', edit=1) }}" style="flex:0 0 auto;text-decoration:none;padding:.45rem 1.1rem">Edit</a>
+    {% endif %}
   </div>
-  <p class="muted" style="margin:.3rem 0 0">Signed in as <strong>{{ phone | phone }}</strong></p>
-</section>
 
-{% for h in houses %}
-<section class="card">
-  <h2 style="margin:0 0 .5rem">House {{ h.number }} · {{ floor_labels[h.floor] }} Floor</h2>
-  <form method="post" action="{{ url_for('me_house_owner', house_id=h.id) }}" class="row" style="align-items:end">
-    <label class="field" style="flex:1">
-      <span>Owner name</span>
-      <input name="owner_name" value="{{ h.owner_name }}" required>
-    </label>
-    <button class="btn" style="flex:0 0 auto">Save</button>
-  </form>
+  {% if not edit %}
+    <div style="margin-top:.6rem">
+      <div class="pf-row"><span class="pf-k">Name</span><span class="pf-v">{{ prof.owner_name }}</span></div>
+      <div class="pf-row"><span class="pf-k">Phone</span><span class="pf-v">{{ phone | phone }}</span></div>
+      <div class="pf-row"><span class="pf-k">House number</span><span class="pf-v">{{ prof.number }}</span></div>
+      <div class="pf-row"><span class="pf-k">Floor</span><span class="pf-v">{{ floor_labels[prof.floor] if prof.floor else '—' }}</span></div>
+      <div class="pf-row"><span class="pf-k">Vehicle number{{ 's' if plates|length > 1 }}</span>
+        <span class="pf-v">{% for p in plates %}{{ p }}{% if not loop.last %}<br>{% endif %}{% endfor %}</span></div>
+    </div>
+  {% else %}
+    {% if not prof %}
+      <p class="muted" style="margin:.4rem 0 0">Fill in your details so the guard knows whose vehicle it is.</p>
+    {% endif %}
 
-  <h3 style="margin:.9rem 0 .3rem;font-size:1rem">Vehicles</h3>
-  <ul style="list-style:none;padding:0;margin:0">
-    {% for v in vehicles[h.id] %}
-      <li style="display:flex;justify-content:space-between;align-items:center;padding:.45rem 0;border-bottom:1px solid var(--line)">
-        <strong>{{ v.plate }}</strong>
-        <form method="post" action="{{ url_for('me_vehicle_delete', vehicle_id=v.id) }}"
-              onsubmit="return confirm('Remove {{ v.plate }}?{% if vehicles[h.id]|length == 1 %} This is the last vehicle, so house {{ h.number }} will be removed too.{% endif %}')">
-          <button class="link" style="color:var(--out)">remove</button>
-        </form>
-      </li>
-    {% endfor %}
-  </ul>
-  <form method="post" action="{{ url_for('me_vehicle_add', house_id=h.id) }}" class="row" style="margin-top:.6rem">
-    <input name="plate" placeholder="Add vehicle, e.g. HR26FM8872" autocapitalize="characters" required style="flex:1">
-    <button class="btn btn--in" style="flex:0 0 auto">Add</button>
-  </form>
-</section>
-{% else %}
-<section class="card">
-  <p style="margin:0">No house is registered to {{ phone | phone }} yet. Register yours below.</p>
-</section>
-{% endfor %}
+    {% if conflicts %}
+      <div class="flash flash--error" style="margin:.8rem 0 0">
+        {% for c in conflicts %}
+          <div style="margin:.2rem 0">
+            <strong>{{ c.plate }}</strong> is already registered to
+            <strong>{{ c.owner_name }}</strong>, house {{ c.number }}{% if c.floor %} ({{ floor_labels[c.floor] }} Floor){% endif %},
+            phone {{ c.phone | phone_masked }}.
+          </div>
+        {% endfor %}
+        <div style="margin-top:.3rem">Remove it with ✕, or contact the admin if it's yours.</div>
+      </div>
+    {% endif %}
 
-<section class="card">
-  <h2 style="margin:0 0 .5rem">{{ 'Register another house' if houses else 'Register your house' }}</h2>
-  <form method="post" action="{{ url_for('me_house_create') }}" class="grid">
-    <label class="field">
-      <span>House number</span>
-      <input name="number" type="number" inputmode="numeric" min="{{ house_number_min }}" max="{{ house_number_max }}" placeholder="e.g. 633" required>
-    </label>
-    <label class="field">
-      <span>Floor</span>
-      <select name="floor" required>
-        <option value="" disabled selected>Pick a floor</option>
-        {% for key in all_floors %}<option value="{{ key }}">{{ floor_labels[key] }}</option>{% endfor %}
-      </select>
-    </label>
-    <label class="field">
-      <span>Owner name</span>
-      <input name="owner_name" placeholder="e.g. Mukesh Gupta" required>
-    </label>
-    <label class="field">
-      <span>Vehicle number</span>
-      <input name="plate" placeholder="e.g. HR26FM8872" autocapitalize="characters" required>
-    </label>
-    <p class="muted" style="margin:0;font-size:.85rem">Phone for this house: {{ phone | phone }} (your profile).</p>
-    <button class="btn">Register</button>
+    <form method="post" action="{{ url_for('me_save') }}" class="grid" style="margin-top:.8rem">
+      <label class="field">
+        <span>Name <span class="req">*</span></span>
+        <input name="owner_name" value="{{ form.owner_name }}" placeholder="e.g. Mukesh Gupta" required autocomplete="name">
+      </label>
+      <label class="field">
+        <span>Phone</span>
+        <input value="{{ phone | phone }}" disabled>
+      </label>
+      <label class="field">
+        <span>House number <span class="req">*</span></span>
+        <input name="number" type="number" inputmode="numeric" min="{{ house_number_min }}" max="{{ house_number_max }}"
+               value="{{ form.number }}" placeholder="e.g. 633" required>
+      </label>
+      <label class="field">
+        <span>Floor</span>
+        <select name="floor">
+          <option value="" {% if not form.floor %}selected{% endif %}>Pick a floor</option>
+          {% for key in all_floors %}<option value="{{ key }}" {% if key == form.floor %}selected{% endif %}>{{ floor_labels[key] }}</option>{% endfor %}
+        </select>
+      </label>
+
+      <div class="field">
+        <span>Vehicle number <span class="req">*</span></span>
+        <div id="vehicles">
+          {% for p in form.plates %}
+            <div class="veh">
+              <input name="plate" value="{{ p }}" placeholder="e.g. HR26FM8872" autocapitalize="characters" {% if loop.first %}required{% endif %}>
+              <button type="button" class="btn btn--out" data-remove title="Remove this vehicle">✕</button>
+            </div>
+          {% endfor %}
+        </div>
+        <button type="button" class="link" id="addVehicle" style="justify-self:start;margin-top:.1rem">+ Add vehicle</button>
+      </div>
+
+      <div class="row" style="margin-top:.4rem">
+        <button class="btn btn--in" style="flex:1">Save</button>
+        {% if prof %}<a class="btn" href="{{ url_for('me') }}" style="flex:0 0 auto;text-decoration:none;background:#e5e7eb;color:#111">Cancel</a>{% endif %}
+      </div>
+    </form>
+    <script>
+      (function () {
+        const box = document.getElementById('vehicles');
+        function sync() {  // the first box is required; hide ✕ when only one is left
+          const rows = box.querySelectorAll('.veh');
+          rows.forEach((r, i) => {
+            r.querySelector('input').required = i === 0;
+            r.querySelector('[data-remove]').style.display = rows.length > 1 ? '' : 'none';
+          });
+        }
+        box.addEventListener('click', e => {
+          if (!e.target.matches('[data-remove]')) return;
+          e.target.closest('.veh').remove();
+          sync();
+        });
+        document.getElementById('addVehicle').addEventListener('click', () => {
+          const row = box.querySelector('.veh').cloneNode(true);
+          row.querySelector('input').value = '';
+          box.appendChild(row);
+          sync();
+          row.querySelector('input').focus();
+        });
+        sync();
+      })();
+    </script>
+  {% endif %}
+
+  <form method="post" action="{{ url_for('resident_logout') }}" style="margin-top:1rem;text-align:center">
+    <button class="link">Sign out</button>
   </form>
 </section>
 {% endblock %}

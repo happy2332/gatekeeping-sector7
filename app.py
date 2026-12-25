@@ -119,6 +119,13 @@ def normalize_phone(raw):
 PHONE_ERROR = "Enter a valid 10-digit mobile number"
 
 
+@app.template_filter("phone_masked")
+def filter_phone_masked(value):
+    """'+919810000513' -> '+91 98••• ••513' (enough to recognise, not to call)."""
+    v = re.sub(r"\D", "", value or "")[-10:]
+    return f"+91 {v[:2]}••• ••{v[-3:]}" if len(v) == 10 else ""
+
+
 @app.template_filter("phone")
 def filter_phone(value):
     """'+919810000512' → '+91 98100 00512'; anything else unchanged."""
@@ -241,8 +248,35 @@ def close_db(_exc):
         db.close()
 
 
+def _migrate_houses(db):
+    """Older databases: floor was required and (number, floor) unique. Rebuild
+    the table (same ids, so vehicles/movements keep pointing at it)."""
+    sql = (db.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='houses'").fetchone() or [""])[0]
+    if not sql or "UNIQUE(number, floor)" not in sql:
+        return
+    db.execute("PRAGMA foreign_keys = OFF")
+    db.executescript("""
+        BEGIN;
+        CREATE TABLE houses_new (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            number TEXT NOT NULL CHECK(CAST(number AS INTEGER) BETWEEN 100 AND 999),
+            owner_name TEXT NOT NULL,
+            phone TEXT NOT NULL,
+            floor TEXT CHECK(floor IS NULL OR LOWER(floor) IN ('ground','first','second','third','fourth')),
+            phone_masked INTEGER NOT NULL DEFAULT 0
+        );
+        INSERT INTO houses_new (id, number, owner_name, phone, floor, phone_masked)
+            SELECT id, number, owner_name, phone, floor, phone_masked FROM houses;
+        DROP TABLE houses;
+        ALTER TABLE houses_new RENAME TO houses;
+        COMMIT;
+    """)
+    db.execute("PRAGMA foreign_keys = ON")
+
+
 def init_db():
     db = sqlite3.connect(DB_PATH)
+    _migrate_houses(db)
     db.executescript(
         """
         CREATE TABLE IF NOT EXISTS houses (
@@ -250,10 +284,12 @@ def init_db():
             number TEXT NOT NULL CHECK(CAST(number AS INTEGER) BETWEEN 100 AND 999),
             owner_name TEXT NOT NULL,
             phone TEXT NOT NULL,
-            floor TEXT NOT NULL CHECK(LOWER(floor) IN ('ground','first','second','third','fourth')),
-            phone_masked INTEGER NOT NULL DEFAULT 0,
-            UNIQUE(number, floor)
+            floor TEXT CHECK(floor IS NULL OR LOWER(floor) IN ('ground','first','second','third','fourth')),
+            phone_masked INTEGER NOT NULL DEFAULT 0
         );
+        -- One row per resident profile (phone); several profiles can share a house.
+        CREATE INDEX IF NOT EXISTS idx_houses_unit ON houses(number, floor);
+        CREATE INDEX IF NOT EXISTS idx_houses_phone ON houses(phone);
 
         CREATE TABLE IF NOT EXISTS vehicles (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -356,6 +392,11 @@ def init_db():
 
 def normalise_plate(plate: str) -> str:
     return "".join(ch for ch in (plate or "").upper() if ch.isalnum())
+
+
+def plate_like(q):
+    """LIKE pattern for plate searches: 'hr 26-fm' matches HR26FM…"""
+    return f"%{normalise_plate(q) or q.upper()}%"
 
 
 @app.route("/")
@@ -490,7 +531,7 @@ def inside_view():
             "  OR UPPER(m.visitor_name) LIKE ?"
             "  OR UPPER(m.visitor_house) LIKE ?)"
         )
-        params = [like, like, like, like, like]
+        params = [plate_like(q), like, like, like, like]
     if kind_filter:
         where_extra += " AND m.kind = ?"
         params.append(kind_filter)
@@ -564,7 +605,7 @@ def vehicles_list():
                OR UPPER(h.owner_name) LIKE ?
             ORDER BY v.plate
             """,
-            (like, like, like),
+            (plate_like(q), like, like),
         ).fetchall()
     else:
         rows = db.execute(base_select + " ORDER BY v.plate").fetchall()
@@ -1024,7 +1065,7 @@ def log_view():
             " OR UPPER(m.visitor_name) LIKE ?"
             " OR UPPER(m.visitor_house) LIKE ?)"
         )
-        params += [like, like, like, like, like]
+        params += [plate_like(q), like, like, like, like]
     if kind_filter:
         clauses.append("m.kind = ?")
         params.append(kind_filter)
@@ -1095,13 +1136,6 @@ def resident_required(view):
             return redirect(url_for("resident_login", next=request.path))
         return view(*args, **kwargs)
     return wrapped
-
-
-def _owned_house(db, house_id, phone):
-    """Action-level authorisation: the house must belong to this profile."""
-    return db.execute(
-        "SELECT * FROM houses WHERE id = ? AND phone = ?", (house_id, phone)
-    ).fetchone()
 
 
 def _otp_hash(phone, code):
@@ -1199,17 +1233,7 @@ def _pin_problem(pin, pin2):
 @app.route("/me")
 @resident_required
 def me():
-    db = get_db()
-    phone = current_resident_phone()
-    houses = db.execute(
-        "SELECT * FROM houses WHERE phone = ? ORDER BY number, floor", (phone,)
-    ).fetchall()
-    vehicles = {}
-    for h in houses:
-        vehicles[h["id"]] = db.execute(
-            "SELECT id, plate FROM vehicles WHERE house_id = ? ORDER BY plate", (h["id"],)
-        ).fetchall()
-    return render_template("me.html", phone=phone, houses=houses, vehicles=vehicles)
+    return _profile_page(get_db(), current_resident_phone(), request.args.get("edit") == "1")
 
 
 @app.route("/me/login", methods=["GET", "POST"])
@@ -1335,111 +1359,76 @@ def _clean_plates(raw_list):
     return out
 
 
-def _plate_conflicts(db, plates):
-    msgs = []
-    for p in plates:
-        r = db.execute(
-            "SELECT h.number, h.floor FROM vehicles v JOIN houses h ON h.id = v.house_id "
-            "WHERE UPPER(v.plate) = ?", (p,)).fetchone()
-        if r:
-            msgs.append(f"{p} is already registered to house {r['number']} "
-                        f"({FLOOR_LABELS.get(r['floor'], r['floor'])} Floor)")
-    return msgs
+def _plate_owner(db, plate, own_house_id=None):
+    """Who already has this plate registered (other than this profile), or None."""
+    return db.execute(
+        "SELECT v.plate, h.number, h.floor, h.owner_name, h.phone FROM vehicles v "
+        "JOIN houses h ON h.id = v.house_id WHERE UPPER(v.plate) = ? AND h.id IS NOT ?",
+        (plate, own_house_id)).fetchone()
 
 
-@app.post("/me/houses")
+def _profile(db, phone):
+    return db.execute("SELECT * FROM houses WHERE phone = ? ORDER BY id LIMIT 1", (phone,)).fetchone()
+
+
+def _profile_page(db, phone, edit, form=None, conflicts=None):
+    prof = _profile(db, phone)
+    plates = [r["plate"] for r in db.execute(
+        "SELECT plate FROM vehicles WHERE house_id = ? ORDER BY id", (prof["id"],))] if prof else []
+    if form is None:
+        form = {"owner_name": prof["owner_name"] if prof else "",
+                "number": prof["number"] if prof else "",
+                "floor": (prof["floor"] or "") if prof else "",
+                "plates": plates or [""]}
+    return render_template("me.html", phone=phone, prof=prof, plates=plates,
+                           edit=edit or prof is None, form=form, conflicts=conflicts or [])
+
+
+@app.post("/me")
 @resident_required
-def me_house_create():
+def me_save():
     db, phone = get_db(), current_resident_phone()
-    number = validate_house_number(request.form.get("number", ""))
-    floor = validate_floor(request.form.get("floor", ""))
-    owner = request.form.get("owner_name", "").strip()
-    plates = _clean_plates(request.form.getlist("plate"))
-    if number is None:
-        flash(f"House number must be between {HOUSE_NUMBER_MIN} and {HOUSE_NUMBER_MAX}", "error")
-    elif floor is None:
-        flash("Please pick a floor", "error")
+    prof = _profile(db, phone)
+    form = {"owner_name": request.form.get("owner_name", "").strip(),
+            "number": request.form.get("number", "").strip(),
+            "floor": request.form.get("floor", "").strip(),
+            "plates": [p for p in request.form.getlist("plate")] or [""]}
+    number = validate_house_number(form["number"])
+    floor = validate_floor(form["floor"]) if form["floor"] else None
+    plates = _clean_plates(form["plates"])
+    problem = None
+    if not form["owner_name"]:
+        problem = "Please enter your name"
+    elif number is None:
+        problem = f"House number must be between {HOUSE_NUMBER_MIN} and {HOUSE_NUMBER_MAX}"
+    elif form["floor"] and floor is None:
+        problem = "Please pick a floor from the list"
     elif not plates:
-        flash("Add at least one vehicle number", "error")
-    elif conflicts := _plate_conflicts(db, plates):
-        flash("; ".join(conflicts), "error")
+        problem = "Please enter at least one vehicle number"
+    if problem:
+        flash(problem, "error")
+        return _profile_page(db, phone, True, form)
+    conflicts = [r for r in (_plate_owner(db, p, prof["id"] if prof else None) for p in plates) if r]
+    if conflicts:
+        return _profile_page(db, phone, True, form, conflicts)
+    if prof:
+        hid = prof["id"]
+        db.execute("UPDATE houses SET owner_name = ?, number = ?, floor = ? WHERE id = ?",
+                   (form["owner_name"], number, floor, hid))
+        for r in db.execute("SELECT id, plate FROM vehicles WHERE house_id = ?", (hid,)).fetchall():
+            if r["plate"].upper() not in plates:
+                db.execute("UPDATE movements SET vehicle_id = NULL WHERE vehicle_id = ?", (r["id"],))
+                db.execute("DELETE FROM vehicles WHERE id = ?", (r["id"],))
+        have = {r["plate"].upper() for r in db.execute("SELECT plate FROM vehicles WHERE house_id = ?", (hid,))}
     else:
-        unit = db.execute("SELECT * FROM houses WHERE number = ? AND floor = ?", (number, floor)).fetchone()
-        label = f"{number} ({FLOOR_LABELS[floor]} Floor)"
-        if unit and unit["phone"] != phone:
-            flash(f"House {label} is registered to a different phone number. "
-                  "Please contact the admin if this is your house.", "error")
-        elif unit:
-            for p in plates:
-                db.execute("INSERT INTO vehicles (house_id, plate) VALUES (?, ?)", (unit["id"], p))
-            db.commit()
-            flash(f"Added {len(plates)} vehicle(s) to house {label}", "ok")
-        elif not owner:
-            flash("Owner name is required", "error")
-        else:
-            hid = db.execute("INSERT INTO houses (number, owner_name, phone, floor) VALUES (?, ?, ?, ?)",
-                             (number, owner, phone, floor)).lastrowid
-            for p in plates:
-                db.execute("INSERT INTO vehicles (house_id, plate) VALUES (?, ?)", (hid, p))
-            db.commit()
-            flash(f"Registered house {label}", "ok")
-    return redirect(url_for("me"))
-
-
-@app.post("/me/houses/<int:house_id>/owner")
-@resident_required
-def me_house_owner(house_id):
-    db = get_db()
-    house = _owned_house(db, house_id, current_resident_phone())
-    owner = request.form.get("owner_name", "").strip()
-    if not house:
-        flash("House not found", "error")
-    elif not owner:
-        flash("Owner name is required", "error")
-    else:
-        db.execute("UPDATE houses SET owner_name = ? WHERE id = ?", (owner, house_id))
-        db.commit()
-        flash(f"Updated owner name for house {house['number']}", "ok")
-    return redirect(url_for("me"))
-
-
-@app.post("/me/houses/<int:house_id>/vehicles")
-@resident_required
-def me_vehicle_add(house_id):
-    db = get_db()
-    house = _owned_house(db, house_id, current_resident_phone())
-    plates = _clean_plates([request.form.get("plate", "")])
-    if not house:
-        flash("House not found", "error")
-    elif not plates:
-        flash("Enter a vehicle number", "error")
-    elif conflicts := _plate_conflicts(db, plates):
-        flash("; ".join(conflicts), "error")
-    else:
-        db.execute("INSERT INTO vehicles (house_id, plate) VALUES (?, ?)", (house_id, plates[0]))
-        db.commit()
-        flash(f"Added {plates[0]} to house {house['number']}", "ok")
-    return redirect(url_for("me"))
-
-
-@app.post("/me/vehicles/<int:vehicle_id>/delete")
-@resident_required
-def me_vehicle_delete(vehicle_id):
-    db = get_db()
-    row = db.execute(
-        "SELECT v.plate, h.id AS house_id, h.number FROM vehicles v JOIN houses h ON h.id = v.house_id "
-        "WHERE v.id = ? AND h.phone = ?", (vehicle_id, current_resident_phone())).fetchone()
-    if not row:
-        flash("Vehicle not found", "error")
-        return redirect(url_for("me"))
-    db.execute("DELETE FROM vehicles WHERE id = ?", (vehicle_id,))
-    left = db.execute("SELECT COUNT(*) c FROM vehicles WHERE house_id = ?", (row["house_id"],)).fetchone()["c"]
-    if left == 0:  # vehicle-centric model: a house exists only while it has vehicles
-        db.execute("DELETE FROM houses WHERE id = ?", (row["house_id"],))
-        flash(f"Removed {row['plate']}. House {row['number']} had no other vehicles, so it was removed too.", "ok")
-    else:
-        flash(f"Removed {row['plate']} from house {row['number']}", "ok")
+        hid = db.execute("INSERT INTO houses (number, owner_name, phone, floor) VALUES (?, ?, ?, ?)",
+                         (number, form["owner_name"], phone, floor)).lastrowid
+        have = set()
+    for p in plates:
+        if p not in have:
+            db.execute("INSERT INTO vehicles (house_id, plate) VALUES (?, ?)", (hid, p))
     db.commit()
+    flash("Profile saved", "ok")
     return redirect(url_for("me"))
 
 
@@ -1632,18 +1621,15 @@ def admin_edit_vehicle(vehicle_id):
                 return redirect(url_for("admin_edit_vehicle", vehicle_id=vehicle_id))
 
         # Resolve target house: existing (number, floor) → reuse; else create new.
+        # Several profiles can share a house, so match on the phone too.
         target_house = db.execute(
-            "SELECT id FROM houses WHERE number = ? AND floor = ?",
-            (new_number, new_floor),
+            "SELECT id FROM houses WHERE number = ? AND floor IS ? AND phone = ? ORDER BY id LIMIT 1",
+            (new_number, new_floor, new_phone),
         ).fetchone()
         old_house_id = row["house_id"]
         if target_house:
             target_house_id = target_house["id"]
-            # Update owner+phone on the target (admin's edit is authoritative)
-            db.execute(
-                "UPDATE houses SET owner_name = ?, phone = ? WHERE id = ?",
-                (new_owner, new_phone, target_house_id),
-            )
+            db.execute("UPDATE houses SET owner_name = ? WHERE id = ?", (new_owner, target_house_id))
         else:
             cur = db.execute(
                 "INSERT INTO houses (number, owner_name, phone, floor) VALUES (?, ?, ?, ?)",
