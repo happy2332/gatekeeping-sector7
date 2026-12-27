@@ -1,0 +1,182 @@
+{% extends "new/base.html" %}
+{% block title %}Find · गाड़ी खोजें{% endblock %}
+{% block content %}
+<div class="n-tabs" role="tablist">
+  <button class="n-tab" role="tab" id="tabV" data-by="vehicle" aria-selected="true">
+    <span class="ico">🚗</span>Vehicle No.<span class="hi">गाड़ी नंबर</span>
+  </button>
+  <button class="n-tab" role="tab" id="tabH" data-by="house" aria-selected="false">
+    <span class="ico">🏠</span>House No.<span class="hi">मकान नंबर</span>
+  </button>
+</div>
+
+<div class="n-search">
+  <input id="q" type="text" inputmode="numeric" autocomplete="off" autocapitalize="characters" spellcheck="false"
+         enterkeyhint="search" placeholder="e.g. 1234" aria-label="Search">
+  <button class="n-abc" id="abc" type="button" aria-pressed="false" title="Type letters too">ABC</button>
+</div>
+<p class="n-hint" id="hint">Type the last 4 digits · आखिरी 4 अंक लिखें</p>
+
+<div class="n-results" id="results" aria-live="polite"></div>
+{% endblock %}
+
+{% block foot %}
+<footer class="n-foot">
+  <a class="profile" href="{{ url_for('new_me') }}">👤 My Profile / Add My Car · मेरा प्रोफ़ाइल</a>
+  <small><a href="{{ url_for('index') }}">Old version</a> · © 2026 Sector 7 Pocket C RWA</small>
+</footer>
+
+<div class="n-install" id="install" hidden>
+  <div class="row"><span class="ico">📲</span>
+    <div class="txt">Save to Home Screen<small>होम स्क्रीन पर ऐप की तरह रखें</small></div></div>
+  <div class="how" id="installHow" hidden>Chrome menu <b>⋮</b> → <b>Add to Home screen</b><br>
+    Chrome में <b>⋮</b> दबाएँ → <b>Add to Home screen</b></div>
+  <div class="btns"><button class="yes" id="installYes">✓ Save · सेव करें</button>
+    <button class="no" id="installNo">Not now</button></div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  const $ = id => document.getElementById(id);
+  const q = $('q'), abc = $('abc'), hint = $('hint'), results = $('results');
+  let by = 'vehicle', timer = null, seq = 0;
+
+  function esc(v) {
+    return String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  }
+  // "HR26AB1234" -> "HR 26 AB <b>1234</b>" (other formats: just bold the last digits)
+  function spaced(p) {
+    const m = /^([A-Z]{2})(\d{1,2})([A-Z]{0,3})(\d{1,4})$/.exec(p);
+    return m ? [m[1], m[2], m[3], m[4]].filter(Boolean).join(' ') : p;
+  }
+  function plateHtml(p) {
+    const s = spaced(p), m = /^(.*?)(\d{1,4})$/.exec(s);
+    return m ? `${esc(m[1])}<b>${esc(m[2])}</b>` : esc(s);
+  }
+  const FLOOR_HI = {Ground: 'भूतल', First: 'पहली मंज़िल', Second: 'दूसरी मंज़िल', Third: 'तीसरी मंज़िल', Fourth: 'चौथी मंज़िल'};
+  function phoneText(p) {          // "+919810000633" -> "98100 00633"
+    const d = String(p).replace(/\D/g, '').slice(-10);
+    return d.length === 10 ? d.slice(0, 5) + ' ' + d.slice(5) : p;
+  }
+  function wa(num, text) { return `https://wa.me/${num}?text=${encodeURIComponent(text)}`; }
+  function actions(r, text) {
+    if (!r.phone) return '';
+    return `<div class="n-phone">📞 ${esc(phoneText(r.phone))}</div>
+      <div class="n-actions">
+        <a class="n-btn n-call" href="tel:${esc(r.phone)}"><span class="ico">📞</span>Call</a>
+        <a class="n-btn n-wa" href="${esc(wa(r.wa, text))}" target="_blank" rel="noopener"><span class="ico">💬</span>WhatsApp</a>
+      </div>`;
+  }
+  function owner(r) {
+    return `<div class="n-owner">${esc(r.name || '—')} <span class="house">• 🏠 H.No. ${esc(r.house)}</span></div>
+      ${r.floor ? `<div class="n-sub">${esc(r.floor)} floor · ${esc(FLOOR_HI[r.floor] || '')}</div>` : ''}`;
+  }
+  function vehicleCard(r) {
+    return `<div class="n-card">
+      <span class="n-plate">🚗 ${plateHtml(r.plate)}</span>
+      ${owner(r)}
+      ${actions(r, `Hi, your car (${spaced(r.plate)}) is blocking my way. Please move it.`)}
+    </div>`;
+  }
+  function houseCard(r) {
+    const plates = r.plates.map(p => `<span class="n-plate">${plateHtml(p)}</span>`).join('');
+    return `<div class="n-card">
+      ${owner(r)}
+      ${plates ? `<div class="n-plates">${plates}</div>` : '<div class="n-sub">No vehicle registered · कोई गाड़ी नहीं</div>'}
+      ${actions(r, `Hi, I'm messaging about house ${r.house}, Sector 7 Pocket C.`)}
+    </div>`;
+  }
+  function visitorCard(v) {
+    return `<div class="n-card visitor">
+      <span class="n-plate white">${plateHtml(v.plate)}</span>
+      <div class="n-owner">Visitor · मेहमान <span class="house">→ 🏠 ${esc(v.house || '—')}</span></div>
+      <div class="n-sub">🕒 Last came ${esc(v.when)}</div>
+    </div>`;
+  }
+  function notFound(text) {
+    const groupText = by === 'house' ? `Who lives in house ${text}?`
+      : `Whose car is ${spaced(text)}? It is blocking my way. Please move it.`;
+    return `<div class="n-none">
+      <div class="big">🤷</div>
+      <p><b>${esc(by === 'house' ? 'House ' + text : spaced(text))}</b> — not registered yet<br>अभी रजिस्टर नहीं है</p>
+      <a class="n-btn n-wa" href="https://wa.me/?text=${encodeURIComponent(groupText)}" target="_blank" rel="noopener">
+        <span class="ico">💬</span><span>Ask in WhatsApp Group<small>ग्रुप में पूछें</small></span></a>
+    </div>`;
+  }
+
+  function clean() { return q.value.toUpperCase().replace(/[^A-Z0-9]/g, ''); }
+  function setHint() {
+    const v = clean(), digits = v.replace(/\D/g, '').length;
+    if (by === 'house') hint.textContent = v.length === 3 ? '' : 'Type the 3-digit house number · 3 अंक का मकान नंबर';
+    else hint.textContent = digits >= 4 ? '' : 'Type the last 4 digits · आखिरी 4 अंक लिखें';
+  }
+  async function search() {
+    const v = clean(), mine = ++seq;
+    setHint();
+    const ready = by === 'house' ? /^\d{3}$/.test(v) : v.replace(/\D/g, '').length >= 4;
+    history.replaceState(null, '', v ? `?by=${by}&q=${encodeURIComponent(v)}` : location.pathname);
+    if (!ready) { results.innerHTML = ''; return; }
+    try {
+      const r = await fetch(`{{ url_for('new_api_find') }}?by=${by}&q=${encodeURIComponent(v)}`);
+      const d = await r.json();
+      if (mine !== seq) return;                 // a newer keystroke already searched
+      let html = (by === 'house' ? d.residents.map(houseCard) : d.residents.map(vehicleCard)).join('');
+      html += (d.visitors || []).map(visitorCard).join('');
+      if (!d.residents.length) html += notFound(v);
+      results.innerHTML = html;
+    } catch (e) {
+      if (mine === seq) results.innerHTML = '<div class="n-msg error">No internet · इंटरनेट नहीं</div>';
+    }
+  }
+  q.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(search, 250); });
+  q.addEventListener('keydown', e => { if (e.key === 'Enter') { clearTimeout(timer); search(); q.blur(); } });
+
+  function setBy(next, keepText) {
+    by = next;
+    $('tabV').setAttribute('aria-selected', by === 'vehicle');
+    $('tabH').setAttribute('aria-selected', by === 'house');
+    abc.hidden = by === 'house';
+    abc.setAttribute('aria-pressed', 'false');
+    q.inputMode = 'numeric';
+    q.maxLength = by === 'house' ? 3 : 14;
+    q.placeholder = by === 'house' ? 'e.g. 633' : 'e.g. 1234';
+    if (!keepText) q.value = '';
+    results.innerHTML = '';
+    setHint();
+    q.focus();
+  }
+  $('tabV').addEventListener('click', () => setBy('vehicle'));
+  $('tabH').addEventListener('click', () => setBy('house'));
+  abc.addEventListener('click', () => {
+    const on = abc.getAttribute('aria-pressed') !== 'true';
+    abc.setAttribute('aria-pressed', on);
+    q.inputMode = on ? 'text' : 'numeric';
+    q.placeholder = on ? 'HR26AB1234' : 'e.g. 1234';
+    q.blur(); setTimeout(() => q.focus(), 50);  // reopen the keyboard in the new mode
+  });
+
+  const params = new URLSearchParams(location.search);
+  if (params.get('by') === 'house') setBy('house', true);
+  if (params.get('q')) { q.value = params.get('q'); if (/[A-Z]/i.test(q.value)) abc.click(); search(); }
+  setHint();
+
+  // ---- "Save to Home Screen" on the first visit ----
+  const box = $('install'), standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
+  let deferred = null;
+  function seen() { try { localStorage.setItem('gk_install_seen', '1'); } catch (e) {} box.hidden = true; }
+  let first = true;
+  try { first = !localStorage.getItem('gk_install_seen'); } catch (e) {}
+  if (!standalone && first) {
+    window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); deferred = e; box.hidden = false; });
+    setTimeout(() => { if (!deferred) box.hidden = false; }, 2500);   // no prompt (iPhone etc.): show how
+  }
+  $('installYes').addEventListener('click', async () => {
+    if (deferred) { deferred.prompt(); await deferred.userChoice.catch(() => {}); seen(); }
+    else { $('installHow').hidden = false; $('installYes').textContent = '✓ OK'; $('installYes').onclick = seen; }
+  });
+  $('installNo').addEventListener('click', seen);
+})();
+</script>
+{% endblock %}

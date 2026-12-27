@@ -1,0 +1,107 @@
+{% extends "new/base.html" %}
+{% block title %}My Profile · मेरा प्रोफ़ाइल{% endblock %}
+{% block back %}<a class="back" href="{{ url_for('new_index') }}" aria-label="Back">⬅</a>{% endblock %}
+
+{% macro floors(selected) %}
+  <div class="n-floors">
+    {% for key, label, hi in [('', 'None', '—'), ('ground', 'Ground', 'भूतल'), ('first', 'First', 'पहली'),
+                              ('second', 'Second', 'दूसरी'), ('third', 'Third', 'तीसरी'), ('fourth', 'Fourth', 'चौथी')] %}
+      <input type="radio" name="floor" id="fl-{{ key or 'none' }}" value="{{ key }}" {% if (selected or '') == key %}checked{% endif %}>
+      <label for="fl-{{ key or 'none' }}">{{ label }}<br><small>{{ hi }}</small></label>
+    {% endfor %}
+  </div>
+{% endmacro %}
+
+{% block content %}
+{% if not prof %}
+  {# First visit: everything in one short form #}
+  <section class="n-panel">
+    <h1>👋 Welcome · स्वागत है</h1>
+    <p class="lead">Add your details once, so neighbours can call you about your car.<br>
+      एक बार अपनी जानकारी भरें।</p>
+    <form method="post" action="{{ url_for('new_me_setup') }}">
+      <label class="n-field"><span>👤 Name · नाम</span>
+        <input name="owner_name" value="{{ form.get('owner_name', '') }}" required autocomplete="name"></label>
+      <label class="n-field"><span>🏠 House No. · मकान नंबर</span>
+        <input name="number" type="text" inputmode="numeric" maxlength="3" placeholder="633" value="{{ form.get('number', '') }}" required></label>
+      <div class="n-field"><span>Floor · फ़्लोर</span>{{ floors(form.get('floor', '')) }}</div>
+      <label class="n-field"><span>🚗 Vehicle No. · गाड़ी नंबर</span>
+        <input class="mono" name="plate" placeholder="HR26AB1234" autocapitalize="characters" autocomplete="off"
+               value="{{ form.get('plate', '') }}" required></label>
+      <button class="n-btn n-call"><span class="ico">✓</span>Save · सेव करें</button>
+    </form>
+  </section>
+{% else %}
+  <section class="n-panel">
+    <div class="n-me-head">
+      <span class="ico">👤</span>
+      <div>
+        <div class="name">{{ prof.owner_name }}</div>
+        <div class="house">🏠 H.No. {{ prof.number }}{% if prof.floor %} · {{ floor_labels.get(prof.floor, prof.floor) }} floor{% endif %}</div>
+        <div class="n-sub">📱 {{ phone | phone }}</div>
+      </div>
+    </div>
+    {% if edit %}
+      <form method="post" action="{{ url_for('new_me_details') }}" style="margin-top:1rem">
+        <label class="n-field"><span>👤 Name · नाम</span>
+          <input name="owner_name" value="{{ prof.owner_name }}" required></label>
+        <label class="n-field"><span>🏠 House No. · मकान नंबर</span>
+          <input name="number" type="text" inputmode="numeric" maxlength="3" value="{{ prof.number }}" required></label>
+        <div class="n-field"><span>Floor · फ़्लोर</span>{{ floors(prof.floor) }}</div>
+        <div class="n-actions">
+          <button class="n-btn n-call"><span class="ico">✓</span>Save</button>
+          <a class="n-btn n-red" href="{{ url_for('new_me') }}"><span class="ico">✗</span>Cancel</a>
+        </div>
+      </form>
+    {% else %}
+      <div class="n-links"><a class="n-link" href="{{ url_for('new_me', edit=1) }}">✏️ Edit name / house · बदलें</a></div>
+    {% endif %}
+  </section>
+
+  <div class="n-section">🚗 My Vehicles · मेरी गाड़ियाँ</div>
+  {% for v in vehicles %}
+    <div class="n-veh">
+      <span class="ico">🚗</span>
+      <span class="n-plate">{{ v.plate | plate_html }}</span>
+      <form method="post" action="{{ url_for('new_me_vehicle_remove', vehicle_id=v.id) }}"
+            onsubmit="return confirm('Remove {{ v.plate }}? · हटाएँ?')">
+        <button class="n-trash" aria-label="Remove {{ v.plate }}">🗑️</button>
+      </form>
+    </div>
+  {% else %}
+    <p class="n-note">No vehicle yet · अभी कोई गाड़ी नहीं</p>
+  {% endfor %}
+
+  <button class="n-btn n-blue" id="addBtn" type="button" {% if adding %}hidden{% endif %}>
+    <span class="ico">＋</span>Add New Vehicle · नई गाड़ी</button>
+  <section class="n-panel" id="addForm" {% if not adding %}hidden{% endif %}>
+    <form method="post" action="{{ url_for('new_me_vehicle_add') }}">
+      <label class="n-field"><span>🚗 Vehicle No. · गाड़ी नंबर</span>
+        <input class="mono" name="plate" id="addPlate" placeholder="HR26AB1234" autocapitalize="characters"
+               autocomplete="off" required {% if adding %}autofocus{% endif %}></label>
+      <div class="n-actions">
+        <button class="n-btn n-call"><span class="ico">✓</span>Save</button>
+        <button class="n-btn n-red" type="button" id="addCancel"><span class="ico">✗</span>Cancel</button>
+      </div>
+    </form>
+  </section>
+
+  <div class="n-links" style="margin-top:1.4rem">
+    <a class="n-link" href="{{ url_for('new_change_pin') }}">🔒 Change PIN · PIN बदलें</a>
+    <form method="post" action="{{ url_for('new_resident_logout') }}">
+      <button class="n-link" style="color:#dc2626">⎋ Logout · लॉग आउट</button>
+    </form>
+  </div>
+{% endif %}
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  const btn = document.getElementById('addBtn'), form = document.getElementById('addForm');
+  if (!btn) return;
+  btn.addEventListener('click', () => { btn.hidden = true; form.hidden = false; document.getElementById('addPlate').focus(); });
+  document.getElementById('addCancel').addEventListener('click', () => { form.hidden = true; btn.hidden = false; });
+})();
+</script>
+{% endblock %}

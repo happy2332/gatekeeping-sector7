@@ -1,0 +1,24 @@
+{% extends "new/base.html" %}
+{% block title %}Login · लॉगिन{% endblock %}
+{% block back %}<a class="back" href="{{ url_for('new_index') }}" aria-label="Back">⬅</a>{% endblock %}
+{% block content %}
+<section class="n-panel">
+  <h1>👤 My Profile · मेरा प्रोफ़ाइल</h1>
+  <p class="lead">Login with your phone number and 4-digit PIN.<br>फ़ोन नंबर और 4 अंक का PIN डालें।</p>
+  <form method="post">
+    <label class="n-field"><span>📱 Phone · फ़ोन नंबर</span>
+      <input name="phone" type="tel" inputmode="numeric" maxlength="14" placeholder="98100 00512"
+             value="{{ phone }}" required autocomplete="tel" {% if not phone %}autofocus{% endif %}></label>
+    {% if not reset_needed %}
+    <label class="n-field"><span>🔒 PIN · पिन</span>
+      <input class="pin" name="pin" type="password" inputmode="numeric" pattern="[0-9]{4}" maxlength="4"
+             placeholder="••••" required autocomplete="current-password" {% if phone %}autofocus{% endif %}></label>
+    <button class="n-btn n-blue"><span class="ico">➜</span>Login · लॉगिन</button>
+    {% endif %}
+  </form>
+  <div class="n-links">
+    <a class="n-link" href="{{ url_for('new_get_pin') }}">{% if reset_needed %}🔑 Set a new PIN by SMS code · नया PIN बनाएँ{% else %}🔑 New here / Forgot PIN? Get SMS code · नया PIN{% endif %}</a>
+    {% include "new/_admin.html" %}
+  </div>
+</section>
+{% endblock %}

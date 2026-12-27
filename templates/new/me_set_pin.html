@@ -1,0 +1,18 @@
+{% extends "new/base.html" %}
+{% block title %}Choose PIN · PIN चुनें{% endblock %}
+{% block content %}
+<section class="n-panel">
+  <h1>🔒 Choose your PIN · PIN चुनें</h1>
+  <p class="lead">Verified ✓ <b>{{ phone | phone }}</b><br>Pick any 4 digits you'll remember. Don't share it.<br>
+    याद रहने वाले 4 अंक चुनें। किसी को न बताएँ।</p>
+  <form method="post">
+    <label class="n-field"><span>New PIN · नया PIN</span>
+      <input class="pin" name="pin" type="password" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" placeholder="••••"
+             required autocomplete="new-password" autofocus></label>
+    <label class="n-field"><span>Again · दोबारा</span>
+      <input class="pin" name="pin2" type="password" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" placeholder="••••"
+             required autocomplete="new-password"></label>
+    <button class="n-btn n-call"><span class="ico">✓</span>Save PIN · सेव करें</button>
+  </form>
+</section>
+{% endblock %}

@@ -1,0 +1,23 @@
+{% extends "new/base.html" %}
+{% block title %}Change PIN · PIN बदलें{% endblock %}
+{% block back %}<a class="back" href="{{ url_for('new_me') }}" aria-label="Back">⬅</a>{% endblock %}
+{% block content %}
+<section class="n-panel">
+  <h1>🔒 Change PIN · PIN बदलें</h1>
+  <form method="post">
+    <label class="n-field"><span>Current PIN · अभी का PIN</span>
+      <input class="pin" name="current" type="password" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" placeholder="••••"
+             required autocomplete="current-password" autofocus></label>
+    <label class="n-field"><span>New PIN · नया PIN</span>
+      <input class="pin" name="pin" type="password" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" placeholder="••••"
+             required autocomplete="new-password"></label>
+    <label class="n-field"><span>Again · दोबारा</span>
+      <input class="pin" name="pin2" type="password" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" placeholder="••••"
+             required autocomplete="new-password"></label>
+    <button class="n-btn n-call"><span class="ico">✓</span>Save PIN · सेव करें</button>
+  </form>
+  <div class="n-links">
+    <a class="n-link" href="{{ url_for('new_get_pin') }}">🔑 Forgot current PIN? Get SMS code</a>
+  </div>
+</section>
+{% endblock %}

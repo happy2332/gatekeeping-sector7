@@ -1,0 +1,57 @@
+{% extends "new/base.html" %}
+{% block title %}Get PIN · PIN पाएँ{% endblock %}
+{% block back %}<a class="back" href="{{ url_for('new_resident_login') }}" aria-label="Back">⬅</a>{% endblock %}
+{% block content %}
+<section class="n-panel">
+  <h1>🔑 Set / Reset PIN · नया PIN</h1>
+  {% if not enabled %}
+    <div class="n-msg error">This isn't switched on yet. Please contact the admin.</div>
+    {% include "new/_admin.html" %}
+  {% else %}
+    <p class="lead">We'll SMS you a 6-digit code{% if admin_number %} from {{ ('+' ~ admin_number) | phone }}{% endif %},
+      like “Gatekeeper PIN 123456”. Then you choose your own 4-digit PIN.<br>
+      SMS से 6 अंक का कोड आएगा। Up to {{ per_day }} codes a day.</p>
+    <form method="post">
+      <label class="n-field"><span>📱 Phone · फ़ोन नंबर</span>
+        <input name="phone" type="tel" inputmode="numeric" maxlength="14" placeholder="98100 00512" value="{{ phone }}"
+               required autocomplete="tel" {% if not sent %}autofocus{% endif %}></label>
+      {% if sent %}
+        <label class="n-field"><span>✉️ 6-digit code from SMS · SMS वाला कोड <span class="hi">({{ ttl }} min)</span></span>
+          <input class="pin" name="code" type="text" inputmode="numeric" pattern="[0-9 ]{6,7}" maxlength="7"
+                 placeholder="••••••" autocomplete="one-time-code" required autofocus></label>
+        <button class="n-btn n-blue" name="action" value="verify"><span class="ico">➜</span>Continue · आगे</button>
+        <div class="n-links">
+          <button class="n-link" id="resend" name="action" value="send" formnovalidate data-wait="{{ wait_seconds }}">↻ Didn't get it? Send again</button>
+        </div>
+        {% if codes_left is not none %}
+          <p class="n-note">{{ codes_left }} more code{{ '' if codes_left == 1 else 's' }} can be sent today.</p>
+        {% endif %}
+      {% else %}
+        <button class="n-btn n-blue" name="action" value="send"><span class="ico">✉️</span>Send me a code · कोड भेजें</button>
+      {% endif %}
+    </form>
+    <div class="n-links">
+      {% if limit_reached %}
+        {% set admin_lead = "Call Admin" %}{% include "new/_admin.html" %}
+      {% elif sent %}
+        {% set admin_lead = "No code? Call Admin" %}{% include "new/_admin.html" %}
+      {% endif %}
+    </div>
+    <script>
+      (function () {
+        var b = document.getElementById("resend");
+        if (!b) return;
+        var left = parseInt(b.dataset.wait || "0", 10), label = b.textContent;
+        if (left <= 0) return;
+        b.disabled = true;
+        (function tick() {
+          if (left <= 0) { b.disabled = false; b.textContent = label; return; }
+          b.textContent = "↻ Send again in " + left + "s";
+          left -= 1;
+          setTimeout(tick, 1000);
+        })();
+      })();
+    </script>
+  {% endif %}
+</section>
+{% endblock %}

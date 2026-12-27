@@ -16,6 +16,7 @@ from flask import (
     url_for, jsonify, flash, send_file, abort,
 )
 import base64
+from markupsafe import Markup, escape
 from werkzeug.security import check_password_hash, generate_password_hash
 
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -133,6 +134,16 @@ def normalize_phone(raw):
 
 
 PHONE_ERROR = "Enter a valid 10-digit mobile number"
+
+
+@app.template_filter("plate_html")
+def filter_plate_html(plate):
+    """'HR26AB1234' -> 'HR 26 AB <b>1234</b>' (same as the new search cards)."""
+    p = plate or ""
+    m = re.fullmatch(r"([A-Z]{2})(\d{1,2})([A-Z]{0,3})(\d{1,4})", p)
+    s = " ".join(x for x in m.groups() if x) if m else p
+    m = re.fullmatch(r"(.*?)(\d{1,4})", s)
+    return Markup(f"{escape(m.group(1))}<b>{escape(m.group(2))}</b>") if m else escape(s)
 
 
 @app.template_filter("phone_masked")
@@ -1404,16 +1415,35 @@ def current_resident_phone():
     return g.resident_phone
 
 
+# ---- Two resident UIs side by side --------------------------------------------
+# The same views serve the current pages (/, /me…) and the new design under
+# /new/… : only the template folder (templates/new/) and the links differ, so
+# the PIN / SMS-code / profile rules are shared and can't drift apart.
+NEW_UI_PREFIX = "/new"
+
+
+def _new_ui():
+    return request.path == NEW_UI_PREFIX or request.path.startswith(NEW_UI_PREFIX + "/")
+
+
+def _tpl(name):
+    return f"new/{name}" if _new_ui() else name
+
+
+def _url(endpoint, **kw):
+    return url_for(("new_" + endpoint) if _new_ui() else endpoint, **kw)
+
+
 def resident_required(view):
     @wraps(view)
     def wrapped(*args, **kwargs):
         phone = current_resident_phone()
         if not phone:
-            return redirect(url_for("resident_login", next=request.path))
+            return redirect(_url("resident_login", next=request.path))
         if view.__name__ != "change_pin" and get_db().execute(
                 "SELECT pin_default FROM residents WHERE phone = ?", (phone,)).fetchone()["pin_default"]:
             flash(f"{DEFAULT_PIN} is a temporary PIN set by the admin. Please choose your own PIN now.", "error")
-            return redirect(url_for("change_pin"))
+            return redirect(_url("change_pin"))
         return view(*args, **kwargs)
     return wrapped
 
@@ -1534,7 +1564,7 @@ RESET_NEEDED_MSG = ("3 wrong PINs, so this PIN no longer works. "
 @app.route("/me/login", methods=["GET", "POST"])
 def resident_login():
     if current_resident_phone():
-        return redirect(url_for("me"))
+        return redirect(_url("me"))
     if request.method == "POST":
         phone = normalize_phone(request.form.get("phone", ""))
         pin = request.form.get("pin", "")
@@ -1544,25 +1574,25 @@ def resident_login():
         if row and row["pin_hash"] and row["must_reset"]:
             check_password_hash(generate_password_hash("x"), pin)
             flash(RESET_NEEDED_MSG, "error")
-            return render_template("me_login.html", phone=request.form.get("phone", ""), reset_needed=True)
+            return render_template(_tpl("me_login.html"), phone=request.form.get("phone", ""), reset_needed=True)
         if not row or not row["pin_hash"]:
             # Same work + same message whether or not the phone exists.
             check_password_hash(generate_password_hash("x"), pin)
             flash(wrong, "error")
-            return render_template("me_login.html", phone=request.form.get("phone", ""))
+            return render_template(_tpl("me_login.html"), phone=request.form.get("phone", ""))
         if not check_password_hash(row["pin_hash"], pin):
             fails = row["failed_attempts"] + 1
             if fails >= PIN_MAX_FAILS:
                 db.execute("UPDATE residents SET failed_attempts = 0, must_reset = 1 WHERE phone = ?", (phone,))
                 db.commit()
                 flash(RESET_NEEDED_MSG, "error")
-                return render_template("me_login.html", phone=request.form.get("phone", ""), reset_needed=True)
+                return render_template(_tpl("me_login.html"), phone=request.form.get("phone", ""), reset_needed=True)
             db.execute("UPDATE residents SET failed_attempts = ? WHERE phone = ?", (fails, phone))
             db.commit()
             left = PIN_MAX_FAILS - fails
             flash(f"Wrong PIN. {left} {'try' if left == 1 else 'tries'} left, then you'll need to set a new PIN "
                   "with an SMS code.", "error")
-            return render_template("me_login.html", phone=request.form.get("phone", ""))
+            return render_template(_tpl("me_login.html"), phone=request.form.get("phone", ""))
         db.execute("UPDATE residents SET failed_attempts = 0 WHERE phone = ?", (phone,))
         db.commit()
         session.permanent = True
@@ -1570,9 +1600,9 @@ def resident_login():
         session["resident_pin_ver"] = row["pin_version"]
         if row["pin_default"]:
             flash(f"{DEFAULT_PIN} is a temporary PIN set by the admin. Please choose your own PIN now.", "error")
-            return redirect(url_for("change_pin"))
-        return redirect(_safe_next() or url_for("me"))
-    return render_template("me_login.html", phone="")
+            return redirect(_url("change_pin"))
+        return redirect(_safe_next() or _url("me"))
+    return render_template(_tpl("me_login.html"), phone="")
 
 
 @app.post("/me/logout")
@@ -1580,7 +1610,7 @@ def resident_logout():
     session.pop("resident_phone", None)
     session.pop("resident_pin_ver", None)
     flash("Signed out", "ok")
-    return redirect(url_for("index"))
+    return redirect(_url("index"))
 
 
 @app.route("/me/get-pin", methods=["GET", "POST"])
@@ -1593,7 +1623,7 @@ def get_pin():
         phone = normalize_phone(raw_phone)
         if not phone:
             flash(PHONE_ERROR, "error")
-            return render_template("me_get_pin.html", phone=raw_phone, sent=False, **ctx)
+            return render_template(_tpl("me_get_pin.html"), phone=raw_phone, sent=False, **ctx)
         if request.form.get("action") == "send":
             db = get_db()
             problem = _issue_otp(db, phone, client_ip())
@@ -1604,17 +1634,17 @@ def get_pin():
             ctx["wait_seconds"], ctx["codes_left"] = _otp_status(db, phone)
             # A "wait a minute" refusal still means a code is on its way: keep the code box.
             on_its_way = not problem or problem.startswith("A code was just sent")
-            return render_template("me_get_pin.html", phone=raw_phone, sent=on_its_way,
+            return render_template(_tpl("me_get_pin.html"), phone=raw_phone, sent=on_its_way,
                                    limit_reached=problem == OTP_LIMIT_MSG, **ctx)
         code = re.sub(r"\s", "", request.form.get("code", ""))
         if not _check_otp(get_db(), phone, code):
             flash("That code is wrong or has expired. Tap “Send again” for a new one.", "error")
             ctx["wait_seconds"], ctx["codes_left"] = _otp_status(get_db(), phone)
-            return render_template("me_get_pin.html", phone=raw_phone, sent=True, **ctx)
+            return render_template(_tpl("me_get_pin.html"), phone=raw_phone, sent=True, **ctx)
         session["otp_phone"] = phone
         session["otp_verified_at"] = now_ist_str()
-        return redirect(url_for("set_pin"))
-    return render_template("me_get_pin.html", phone="", sent=False, **ctx)
+        return redirect(_url("set_pin"))
+    return render_template(_tpl("me_get_pin.html"), phone="", sent=False, **ctx)
 
 
 @app.route("/me/set-pin", methods=["GET", "POST"])
@@ -1622,13 +1652,13 @@ def set_pin():
     phone = _otp_verified_phone()
     if not phone:
         flash("First get a code by SMS and enter it here.", "error")
-        return redirect(url_for("get_pin"))
+        return redirect(_url("get_pin"))
     if request.method == "POST":
         pin, pin2 = request.form.get("pin", ""), request.form.get("pin2", "")
         problem = _pin_problem(pin, pin2)
         if problem:
             flash(problem, "error")
-            return render_template("me_set_pin.html", phone=phone)
+            return render_template(_tpl("me_set_pin.html"), phone=phone)
         db = get_db()
         now, version = now_ist_str(), secrets.token_hex(8)
         db.execute(
@@ -1647,8 +1677,8 @@ def set_pin():
         session["resident_phone"] = phone
         session["resident_pin_ver"] = version
         flash("PIN set. You're signed in on this phone for 90 days.", "ok")
-        return redirect(url_for("me"))
-    return render_template("me_set_pin.html", phone=phone)
+        return redirect(_url("me"))
+    return render_template(_tpl("me_set_pin.html"), phone=phone)
 
 
 @app.route("/me/change-pin", methods=["GET", "POST"])
@@ -1664,18 +1694,18 @@ def change_pin():
                 db.execute("UPDATE residents SET failed_attempts = 0, must_reset = 1 WHERE phone = ?", (phone,))
                 db.commit()
                 flash("3 wrong PINs. To change it now, use “Get my PIN” to get an SMS code.", "error")
-                return redirect(url_for("get_pin"))
+                return redirect(_url("get_pin"))
             db.execute("UPDATE residents SET failed_attempts = ? WHERE phone = ?", (fails, phone))
             db.commit()
             left = PIN_MAX_FAILS - fails
             flash(f"Current PIN is wrong. {left} {'try' if left == 1 else 'tries'} left.", "error")
-            return render_template("me_change_pin.html")
+            return render_template(_tpl("me_change_pin.html"))
         problem = _pin_problem(request.form.get("pin", ""), request.form.get("pin2", ""))
         if not problem and check_password_hash(row["pin_hash"], request.form.get("pin", "")):
             problem = "The new PIN must be different from your current PIN"
         if problem:
             flash(problem, "error")
-            return render_template("me_change_pin.html")
+            return render_template(_tpl("me_change_pin.html"))
         version = secrets.token_hex(8)
         db.execute("UPDATE residents SET pin_hash = ?, pin_version = ?, failed_attempts = 0, must_reset = 0, "
                    "pin_default = 0, pin_set_at = ? WHERE phone = ?",
@@ -1683,8 +1713,8 @@ def change_pin():
         db.commit()
         session["resident_pin_ver"] = version   # stay signed in here; other devices are signed out
         flash("PIN changed.", "ok")
-        return redirect(url_for("me"))
-    return render_template("me_change_pin.html")
+        return redirect(_url("me"))
+    return render_template(_tpl("me_change_pin.html"))
 
 
 def _clean_plates(raw_list):
@@ -1717,8 +1747,11 @@ def _profile_page(db, phone, edit, form=None, conflicts=None):
                 "number": prof["number"] if prof else "",
                 "floor": (prof["floor"] or "") if prof else "",
                 "plates": plates or [""]}
-    return render_template("me.html", phone=phone, prof=prof, plates=plates,
-                           edit=edit or prof is None, form=form, conflicts=conflicts or [])
+    vehicles = db.execute("SELECT id, plate FROM vehicles WHERE house_id = ? ORDER BY id",
+                          (prof["id"],)).fetchall() if prof else []
+    return render_template(_tpl("me.html"), phone=phone, prof=prof, plates=plates, vehicles=vehicles,
+                           edit=edit or prof is None, form=form, conflicts=conflicts or [],
+                           adding=request.args.get("add") == "1")
 
 
 def _read_profile_form():
@@ -1777,7 +1810,7 @@ def me_save():
             flash(problem, "error")
         return _profile_page(db, phone, True, form, conflicts)
     flash("Profile saved", "ok")
-    return redirect(url_for("me"))
+    return redirect(_url("me"))
 
 
 # ---- Admin: add / edit a user (profile) by phone number --------------------
@@ -2260,6 +2293,195 @@ def seed_cmd():
     db.commit()
     db.close()
     print("Seeded 6 houses with sample vehicles.")
+
+
+# ---- New resident UI (/new) -----------------------------------------------------
+# Same database and the same PIN / SMS-code views as the current pages; see
+# _new_ui(). Not linked from the current pages until it replaces them.
+def _wa_number(phone):
+    d = re.sub(r"\D", "", phone or "")
+    return "91" + d if len(d) == 10 else d
+
+
+def _phone_public(row):
+    if not PHONE_MASKING_ENABLED:
+        return True
+    return not row["phone_masked"] or role_at_least("guard")
+
+
+@app.get("/new")
+def new_index():
+    return render_template("new/home.html")
+
+
+@app.get("/new/api/find")
+def new_api_find():
+    """Live search. by=vehicle: at least 4 digits of the number (or the full number);
+    by=house: a 3-digit house number → every owner of that house."""
+    db = get_db()
+    by, q = request.args.get("by", "vehicle"), normalise_plate(request.args.get("q", ""))
+    out = {"residents": [], "visitors": []}
+    if by == "house":
+        if not re.fullmatch(r"\d{3}", q):
+            return jsonify({**out, "need": "house"})
+        rows = db.execute(
+            "SELECT h.*, (SELECT GROUP_CONCAT(plate, ' ') FROM vehicles WHERE house_id = h.id) AS plates "
+            "FROM houses h WHERE h.number = ? ORDER BY CASE LOWER(COALESCE(h.floor, '')) WHEN 'ground' THEN 1 "
+            "WHEN 'first' THEN 2 WHEN 'second' THEN 3 WHEN 'third' THEN 4 WHEN 'fourth' THEN 5 ELSE 0 END, h.id",
+            (q,)).fetchall()
+        for h in rows:
+            show = _phone_public(h)
+            out["residents"].append({
+                "plates": (h["plates"] or "").split(), "name": h["owner_name"] or "", "house": h["number"],
+                "floor": FLOOR_LABELS.get(h["floor"], h["floor"]) if h["floor"] else "",
+                "phone": h["phone"] if show else "", "wa": _wa_number(h["phone"]) if show else ""})
+        return jsonify(out)
+    if len(re.sub(r"\D", "", q)) < FIND_PARTIAL_MIN_DIGITS:
+        return jsonify({**out, "need": "vehicle"})
+    like = f"%{q}%"
+    seen = set()
+    for r in db.execute(
+            "SELECT v.plate, h.number, h.floor, h.owner_name, h.phone, h.phone_masked "
+            "FROM vehicles v JOIN houses h ON h.id = v.house_id WHERE UPPER(v.plate) LIKE ? "
+            "ORDER BY UPPER(v.plate) = ? DESC, v.plate LIMIT 20", (like, q)):
+        show = _phone_public(r)
+        seen.add(r["plate"].upper())
+        out["residents"].append({
+            "plate": r["plate"], "name": r["owner_name"] or "", "house": r["number"],
+            "floor": FLOOR_LABELS.get(r["floor"], r["floor"]) if r["floor"] else "",
+            "phone": r["phone"] if show else "", "wa": _wa_number(r["phone"]) if show else ""})
+    for r in db.execute(
+            "SELECT m.plate, m.ts, COALESCE(h.number, m.visitor_house) AS house FROM movements m "
+            "LEFT JOIN houses h ON h.id = m.house_id WHERE m.id IN "
+            "(SELECT MAX(id) FROM movements WHERE UPPER(plate) LIKE ? GROUP BY UPPER(plate)) "
+            "ORDER BY m.id DESC LIMIT 10", (like,)):
+        if r["plate"].upper() in seen:
+            continue
+        ts = _parse_ts(r["ts"])
+        out["visitors"].append({"plate": r["plate"], "house": (r["house"] or "").split(" ")[0],
+                                "when": ts.strftime("%d %b, %I:%M %p").replace(" 0", " ") if ts else ""})
+    return jsonify(out)
+
+
+@app.get("/new/manifest.webmanifest")
+def new_manifest():
+    data = {"name": "Gatekeeper · Sector 7 Pocket C", "short_name": "Gatekeeper",
+            "start_url": "/new", "scope": "/new", "display": "standalone",
+            "background_color": "#ffffff", "theme_color": "#1e3a8a",
+            "icons": [{"src": url_for("static", filename="icon-192.png"), "sizes": "192x192", "type": "image/png"},
+                      {"src": url_for("static", filename="icon-512.png"), "sizes": "512x512", "type": "image/png"}]}
+    resp = app.response_class(json.dumps(data), mimetype="application/manifest+json")
+    return resp
+
+
+@app.post("/new/me/setup")
+@resident_required
+def new_me_setup():
+    """First visit: name, house, floor and the first vehicle in one go."""
+    db, phone = get_db(), current_resident_phone()
+    if _profile(db, phone):
+        return redirect(url_for("new_me"))
+    name = request.form.get("owner_name", "").strip()
+    number = validate_house_number(request.form.get("number", ""))
+    floor_raw = request.form.get("floor", "").strip()
+    floor = validate_floor(floor_raw) if floor_raw else None
+    plate = normalise_plate(request.form.get("plate", ""))
+    problem = None
+    if not name:
+        problem = "Please enter your name · अपना नाम लिखें"
+    elif number is None:
+        problem = f"House number {HOUSE_NUMBER_MIN}–{HOUSE_NUMBER_MAX} · मकान नंबर"
+    elif floor_raw and floor is None:
+        problem = "Please pick a floor"
+    elif not plate:
+        problem = "Please enter your vehicle number · गाड़ी नंबर लिखें"
+    else:
+        owner = _plate_owner(db, plate)
+        if owner:
+            problem = (f"{plate} is already registered to {owner['owner_name']} (house {owner['number']}, "
+                       f"{filter_phone(owner['phone'])}). Ask them or the admin to remove it first.")
+    if problem:
+        flash(problem, "error")
+        return render_template("new/me.html", prof=None, vehicles=[], phone=phone, form=request.form)
+    hid = db.execute("INSERT INTO houses (number, owner_name, phone, floor) VALUES (?, ?, ?, ?)",
+                     (number, name, phone, floor)).lastrowid
+    db.execute("INSERT INTO vehicles (house_id, plate) VALUES (?, ?)", (hid, plate))
+    db.commit()
+    flash("Saved · सेव हो गया", "ok")
+    return redirect(url_for("new_me"))
+
+
+@app.post("/new/me/details")
+@resident_required
+def new_me_details():
+    db, phone = get_db(), current_resident_phone()
+    prof = _profile(db, phone)
+    if not prof:
+        return redirect(url_for("new_me"))
+    name = request.form.get("owner_name", "").strip()
+    number = validate_house_number(request.form.get("number", ""))
+    floor_raw = request.form.get("floor", "").strip()
+    floor = validate_floor(floor_raw) if floor_raw else None
+    if not name or number is None or (floor_raw and floor is None):
+        flash("Please fill name and house number (" + f"{HOUSE_NUMBER_MIN}–{HOUSE_NUMBER_MAX})", "error")
+        return redirect(url_for("new_me", edit=1))
+    db.execute("UPDATE houses SET owner_name = ?, number = ?, floor = ? WHERE id = ?",
+               (name, number, floor, prof["id"]))
+    db.commit()
+    flash("Saved · सेव हो गया", "ok")
+    return redirect(url_for("new_me"))
+
+
+@app.post("/new/me/vehicles")
+@resident_required
+def new_me_vehicle_add():
+    db, phone = get_db(), current_resident_phone()
+    prof = _profile(db, phone)
+    if not prof:
+        return redirect(url_for("new_me"))
+    plate = normalise_plate(request.form.get("plate", ""))
+    if not plate:
+        flash("Please enter the vehicle number · गाड़ी नंबर लिखें", "error")
+        return redirect(url_for("new_me", add=1))
+    if db.execute("SELECT 1 FROM vehicles WHERE house_id = ? AND UPPER(plate) = ?", (prof["id"], plate)).fetchone():
+        flash(f"{plate} is already in your list", "ok")
+        return redirect(url_for("new_me"))
+    owner = _plate_owner(db, plate, prof["id"])
+    if owner:
+        flash(f"{plate} is already registered to {owner['owner_name']} (house {owner['number']}, "
+              f"{filter_phone(owner['phone'])}). Ask them or the admin to remove it first.", "error")
+        return redirect(url_for("new_me", add=1))
+    db.execute("INSERT INTO vehicles (house_id, plate) VALUES (?, ?)", (prof["id"], plate))
+    db.commit()
+    flash(f"{plate} added · जुड़ गई", "ok")
+    return redirect(url_for("new_me"))
+
+
+@app.post("/new/me/vehicles/<int:vehicle_id>/remove")
+@resident_required
+def new_me_vehicle_remove(vehicle_id):
+    db, phone = get_db(), current_resident_phone()
+    prof = _profile(db, phone)
+    row = db.execute("SELECT id, plate FROM vehicles WHERE id = ? AND house_id = ?",
+                     (vehicle_id, prof["id"] if prof else -1)).fetchone()
+    if not row:          # not this resident's vehicle
+        abort(404)
+    db.execute("UPDATE movements SET vehicle_id = NULL WHERE vehicle_id = ?", (row["id"],))
+    db.execute("DELETE FROM vehicles WHERE id = ?", (row["id"],))
+    db.commit()
+    flash(f"{row['plate']} removed · हटा दी", "ok")
+    return redirect(url_for("new_me"))
+
+
+# The current resident views, also served under /new with the new templates.
+for _path, _view, _methods in (
+        ("/new/me", me, ["GET"]),
+        ("/new/me/login", resident_login, ["GET", "POST"]),
+        ("/new/me/logout", resident_logout, ["POST"]),
+        ("/new/me/get-pin", get_pin, ["GET", "POST"]),
+        ("/new/me/set-pin", set_pin, ["GET", "POST"]),
+        ("/new/me/change-pin", change_pin, ["GET", "POST"])):
+    app.add_url_rule(_path, "new_" + _view.__name__, _view, methods=_methods)
 
 
 # Make sure the schema exists when the module is imported by gunicorn or Flask.
