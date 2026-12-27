@@ -119,6 +119,20 @@ check("last 4 digits lists the match", "HR26SC4321" in body and "Sec Test" in bo
 _, body, _, _ = Client().get("/?q=hr26%20sc%204321")
 check("full number (spaces, lower case) still exact", "HR26SC4321" in body and "+91 98100 00777" in body)
 
+section("FIND: A GATE ENTRY OF JUST '4321' STILL LISTS THE FULL NUMBER")
+db_exec("DELETE FROM staff_login_failures")
+g = Client()
+g.post("/login", {"password": "guard"})
+import json as _json
+req = urllib.request.Request(BASE + "/api/log", data=_json.dumps({"plate": "4321", "direction": "in", "kind": "visitor",
+      "house_number": "777", "phone": "9810000999"}).encode(), method="POST")
+req.add_header("Content-Type", "application/json")
+st = g.follow.open(req, timeout=10).status
+check("guard can log a partial number like 4321", st == 200, st)
+_, body, _, _ = Client().get("/?q=4321")
+check("Find 4321 shows the 4321 entry", "<h2" in body and "4321" in body)
+check("…and also lists HR26SC4321", "Other vehicles with" in body and "HR26SC4321" in body)
+
 section("SECURITY HEADERS")
 r = urllib.request.urlopen(BASE + "/", timeout=10)
 h = r.headers

@@ -500,9 +500,11 @@ def index():
 
         # 3) No exact hit — show partial matches (vehicles + visitor plates),
         # but only for at least the last 4 digits, so nobody can list everyone.
+        # Also run with an exact hit: a guard in a hurry may log just "8872",
+        # and searching "8872" must still list HR26FM8872 etc. under it.
         if not found and len(re.sub(r"\D", "", q_norm)) < FIND_PARTIAL_MIN_DIGITS:
             too_short = True
-        elif not found:
+        elif len(re.sub(r"\D", "", q_norm)) >= FIND_PARTIAL_MIN_DIGITS:
             like = f"%{q_norm}%"
             # Registered vehicles
             res_rows = db.execute(
@@ -547,8 +549,10 @@ def index():
                 if r["plate"] not in seen:
                     partial_matches.append(r)
                     seen.add(r["plate"])
+            if found:
+                partial_matches = [r for r in partial_matches if r["plate"] != found["plate"]]
             partial_matches.sort(key=lambda r: r["plate"])
-            not_found = not partial_matches
+            not_found = not partial_matches and not found
 
     return render_template(
         "search_landing.html",
@@ -1757,6 +1761,7 @@ def admin_edit_vehicle(vehicle_id):
         if not new_plate:
             flash("Vehicle number is required", "error")
             return redirect(url_for("admin_edit_vehicle", vehicle_id=vehicle_id))
+
         if not new_owner:
             flash("Owner name is required", "error")
             return redirect(url_for("admin_edit_vehicle", vehicle_id=vehicle_id))
