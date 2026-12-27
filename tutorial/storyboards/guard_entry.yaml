@@ -1,0 +1,96 @@
+# Guard tutorial 2 — the green Entry button: photo of the number plate + house number.
+# Script for ElevenLabs: tutorial/narration/video4_guard_entry.txt (local only, not in git).
+# Recorded on a throwaway local server; the "camera" is a picture (assets/entry_car.png)
+# and the plate reader is a local stand-in that always reads UP16CT2468 — no Gemini call.
+# No voice yet:  .venv/bin/python make_video.py storyboards/guard_entry.yaml --silent
+# With voice:    put 01.mp3 … in audio/guard_entry/, then add --restitch (no --silent)
+
+title: "Gatekeeper — गार्ड: गाड़ी की एंट्री"
+output: guard_entry
+audio_dir: audio/guard_entry     # ElevenLabs clips 01..NN.mp3, one per spoken step
+viewport: {width: 390, height: 844}
+login: guard
+start_url: /g
+fake_camera: assets/entry_car.png
+fake_plate_read: UP16CT2468
+
+fixtures:
+  houses:
+    - {number: "512", floor: second, owner: "Ramesh Kumar", phone: "9810000512", plates: ["DL3CAB4821"]}
+  reserved_last4: ["2468"]
+
+steps:
+  # 01
+  - say: "नमस्ते! अब सीखते हैं कि बाहर से आई गाड़ी की एंट्री कैसे करें। हरा एंट्री बटन दबाइए।"
+    do:
+      - highlight: ".g-green"
+      - wait: 3.2
+      - click: ".g-green"
+
+  # 02
+  - say: "कैमरा अपने आप खुल जाता है। फ़ोन को गाड़ी की नंबर प्लेट की तरफ़ कीजिए।"
+    do:
+      - wait: 1.0
+      - highlight: "#cam"
+
+  # 03
+  - say: "प्लेट साफ़ दिखे, तब बड़ा हरा कैमरा बटन दबाइए। रात में फ़ोन की बत्ती अपने आप जल जाती है।"
+    do:
+      - highlight: "#shoot"
+      - wait: 3.0
+      - click: "#shoot"
+
+  # 04
+  - say: "फ़ोटो आ गई। अगर फ़ोटो धुंधली है, तो Retake दबाकर फिर से खींचिए।"
+    do:
+      - wait: 1.6
+      - highlight: "#shoot"
+
+  # 05
+  - say: "अब नंबर प्लेट के आखिरी चार अंक दबाइए। दो, चार, छह, आठ।"
+    do:
+      - highlight: "#f4"
+      - wait: 2.4
+      - click: "#pad button:text-is('2')"
+      - click: "#pad button:text-is('4')"
+      - click: "#pad button:text-is('6')"
+      - click: "#pad button:text-is('8')"
+
+  # 06
+  - say: "फिर पूछिए, किस मकान में जाना है। मकान नंबर दबाइए। जैसे, पाँच, एक, दो।"
+    do:
+      - highlight: "#fh"
+      - wait: 2.6
+      - click: "#pad button:text-is('5')"
+      - click: "#pad button:text-is('1')"
+      - click: "#pad button:text-is('2')"
+
+  # 07
+  - say: "गलत अंक दब जाए, तो पीछे वाला बटन दबाकर मिटा दीजिए।"
+    do:
+      - highlight: "#pad button[data-k=back]"
+
+  # 08
+  - say: "सब भर गया, तो DONE बटन हरा हो जाता है। उसे दबाइए।"
+    do:
+      - highlight: "#done"
+      - wait: 2.2
+      - click: "#done"
+    pause: 0.2
+
+  # 09
+  - say: "हरी चमक और घंटी की आवाज़ का मतलब, एंट्री हो गई।"
+    do:
+      - wait: 0.1
+
+  # 10
+  - say: "नीचे गाड़ी का पूरा नंबर और मकान नंबर दिख जाता है। ऐप ने फ़ोटो से पूरा नंबर खुद पढ़ लिया।"
+    do:
+      - scroll: "#recent"
+      - highlight: "#recent"
+
+  # 11
+  - say: "कैमरा अगली गाड़ी के लिए फिर से तैयार है। हर गाड़ी के लिए यही करना है: फ़ोटो, चार अंक, मकान नंबर, और DONE।"
+    do:
+      - scroll: top
+      - highlight: "#cam"

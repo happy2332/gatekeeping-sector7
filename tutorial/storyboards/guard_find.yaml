@@ -1,0 +1,132 @@
+# Guard tutorial 1 — the guard app (/g) and the blue Find button.
+# Script for ElevenLabs: tutorial/narration/video3_guard_find.txt (local only, not in git).
+# Recorded on a throwaway local server with made-up data; names and phones are fake.
+# No voice yet:  .venv/bin/python make_video.py storyboards/guard_find.yaml --silent
+# With voice:    put 01.mp3 … in audio/guard_find/, then add --restitch (no --silent)
+
+title: "Gatekeeper — गार्ड: गाड़ी कैसे खोजें"
+output: guard_find
+audio_dir: audio/guard_find      # ElevenLabs clips 01..NN.mp3, one per spoken step
+viewport: {width: 390, height: 844}
+login: guard                     # signed in off camera; the guard's phone stays signed in
+start_url: /g
+
+fixtures:
+  houses:
+    - {number: "640", floor: first,  owner: "Suresh Verma", phone: "9810000640", plates: ["HR26FM8872"]}
+    - {number: "633", floor: ground, owner: "Anil Gupta",   phone: "9810000633", plates: ["HR26AB1234"]}
+    - {number: "633", floor: first,  owner: "Meena Joshi",  phone: "9810000634", plates: ["DL3CX5678"]}
+  reserved_houses: ["633"]       # house 633 shows exactly these two owners
+  reserved_last4: ["1111"]       # 1111 finds nothing
+  visitors:
+    - {plate: "DL8CAF5310", house: "512", minutes_ago: 95, photo: assets/visitor_plate.jpg}
+
+steps:
+  # 01
+  - say: "नमस्ते! यह गेट का ऐप है। इसमें दो बड़े बटन हैं।"
+    do:
+      - wait: 0.8
+      - highlight: ".g-home"
+
+  # 02
+  - say: "नीले बटन से गाड़ी खोजते हैं। हरे बटन से गाड़ी की एंट्री करते हैं।"
+    do:
+      - highlight: ".g-blue"
+      - wait: 2.0
+      - highlight: ".g-green"
+
+  # 03
+  - say: "आज हम गाड़ी खोजना सीखेंगे। नीला बटन दबाइए।"
+    do:
+      - wait: 1.8
+      - click: ".g-blue"
+
+  # 04
+  - say: "अब गाड़ी के नंबर के आखिरी चार अंक दबाइए। जैसे, आठ, आठ, सात, दो।"
+    do:
+      - wait: 2.2
+      - click: "#pad button:text-is('8')"
+      - click: "#pad button:text-is('8')"
+      - click: "#pad button:text-is('7')"
+      - click: "#pad button:text-is('2')"
+
+  # 05
+  - say: "चार अंक दबाते ही गाड़ी की जानकारी आ जाती है। कोई और बटन दबाने की ज़रूरत नहीं।"
+    do:
+      - highlight: ".g-card"
+
+  # 06
+  - say: "यहाँ मकान नंबर, फ़्लोर और मालिक का नाम है। हरा कार्ड मतलब यह सोसाइटी की गाड़ी है।"
+    do:
+      - highlight: ".g-card .house"
+      - wait: 2.4
+      - highlight: ".g-card .tag"
+
+  # 07
+  - say: "मालिक से बात करनी हो, तो यह हरा फ़ोन बटन दबाइए। सीधा फ़ोन लग जाएगा।"
+    do:
+      - highlight: ".g-card .call"
+
+  # 08
+  - say: "दूसरी गाड़ी खोजने के लिए, नीचे यह नीला बटन दबाइए।"
+    do:
+      - wait: 1.6
+      - click: "#again"
+
+  # 09
+  - say: "अब एक बाहर की गाड़ी देखते हैं। पाँच, तीन, एक, शून्य।"
+    do:
+      - wait: 1.6
+      - click: "#pad button:text-is('5')"
+      - click: "#pad button:text-is('3')"
+      - click: "#pad button:text-is('1')"
+      - click: "#pad button:text-is('0')"
+
+  # 10
+  - say: "बाहर की गाड़ी का कार्ड पीला होता है। इसमें लिखा है कि गाड़ी पिछली बार किस मकान में गई थी, कब गई थी, और उसकी फ़ोटो भी है।"
+    do:
+      - highlight: ".g-card.visitor"
+      - wait: 3.0
+      - highlight: ".g-card.visitor .thumb"
+
+  # 11
+  - say: "अगर गाड़ी नहीं मिलती, तो लाल निशान आता है।"
+    do:
+      - click: "#again"
+      - click: "#pad button:text-is('1')"
+      - click: "#pad button:text-is('1')"
+      - click: "#pad button:text-is('1')"
+      - click: "#pad button:text-is('1')"
+      - highlight: ".g-none"
+
+  # 12
+  - say: "किसी मकान के मालिक का नंबर चाहिए, तो मकान नंबर के तीन अंक दबाइए। जैसे, छह, तीन, तीन।"
+    do:
+      - click: "#again"
+      - wait: 2.4
+      - click: "#pad button:text-is('6')"
+      - click: "#pad button:text-is('3')"
+      - click: "#pad button:text-is('3')"
+
+  # 13
+  - say: "फिर नीचे का हरा घर वाला बटन दबाइए।"
+    do:
+      - highlight: "#pad .house"
+      - wait: 1.2
+      - click: "#pad .house"
+
+  # 14
+  - say: "उस मकान के सभी मालिक, उनके फ़ोन नंबर के साथ दिख जाते हैं।"
+    do:
+      - highlight: "#results"
+
+  # 15
+  - say: "वापस जाने के लिए, ऊपर तीर वाला बटन दबाइए।"
+    do:
+      - wait: 1.4
+      - click: ".g-homebtn"
+
+  # 16
+  - say: "बस इतना ही! नीला बटन, गाड़ी खोजने के लिए।"
+    do:
+      - highlight: ".g-blue"

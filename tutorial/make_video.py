@@ -130,13 +130,50 @@ def free_port():
         return s.getsockname()[1]
 
 
-def start_server(db_path, port, log_path):
+def fake_plate_reader(plate):
+    """Local stand-in for Gemini: every plate photo reads as `plate`. Returns its base URL."""
+    import http.server
+    import threading
+    reply = json.dumps({"candidates": [{"content": {"parts": [{"text": plate}]}}]}).encode()
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(reply)))
+            self.end_headers()
+            self.wfile.write(reply)
+
+        def log_message(self, *a):
+            pass
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return f"http://127.0.0.1:{srv.server_address[1]}"
+
+
+def fake_camera_file(image):
+    """Chromium's fake webcam plays a .y4m file; make one from a still image."""
+    src = HERE / image
+    y4m = CACHE.parent / f"{src.stem}.y4m"
+    if not y4m.exists() or y4m.stat().st_mtime < src.stat().st_mtime:
+        y4m.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-loop", "1", "-i", str(src), "-t", "2", "-r", "15",
+                        "-pix_fmt", "yuv420p", "-vf", "scale=640:360", str(y4m)], check=True)
+    return y4m
+
+
+def start_server(db_path, port, log_path, extra_env=None):
     env = dict(os.environ, GK_DB=str(db_path), ADMIN_PASSWORD="admin",
                GUARD_PASSWORD="guard", GK_SECRET="tutorial-demo-secret", TZ="Asia/Kolkata",
                # Code-by-SMS flow: the "phone" is simulated by the sms action, so the
                # wake-up ping goes to a closed local port.
                GK_SMS_HOOK_SECRET=HOOK_SECRET, GK_PHONE_WEBHOOK_URL="http://127.0.0.1:9/")
     env.pop("GK_PIN_REQUEST_NUMBER", None)
+    for k in ("GK_GEMINI_API_KEY", "GK_GEMINI_URL", "GK_PHOTOS_DIR"):   # never a real key / prod photos
+        env.pop(k, None)
+    env.update(extra_env or {})
     gunicorn = REPO / ".venv" / "bin" / "gunicorn"
     proc = subprocess.Popen(
         [str(gunicorn), "--workers", "1", "--threads", "4",
@@ -196,6 +233,11 @@ def seed(db_path, fixtures):
     for part in fixtures.get("reserved_contains", []):  # keep partial searches clean
         c.execute("DELETE FROM movements WHERE plate LIKE ?", (f"%{part}%",))
         c.execute("DELETE FROM vehicles WHERE plate LIKE ?", (f"%{part}%",))
+    for num in fixtures.get("reserved_houses", []):  # house searches show only the fixture owners
+        for old in c.execute("SELECT id FROM houses WHERE number=?", (str(num),)).fetchall():
+            c.execute("DELETE FROM movements WHERE house_id=?", (old["id"],))
+            c.execute("DELETE FROM vehicles WHERE house_id=?", (old["id"],))
+            c.execute("DELETE FROM houses WHERE id=?", (old["id"],))
     for h in fixtures.get("houses", []):
         h.setdefault("floor", None)
         old = c.execute("SELECT id FROM houses WHERE number=? AND floor IS ?",
@@ -208,6 +250,21 @@ def seed(db_path, fixtures):
                         (h["number"], h["owner"], h["phone"], h["floor"])).lastrowid
         for p in h["plates"]:
             c.execute("INSERT INTO vehicles (house_id, plate) VALUES (?,?)", (hid, p))
+    # Visitor gate entries: {plate, house, minutes_ago, photo: assets/x.jpg}
+    import datetime as _dt
+    photos = Path(db_path).parent / "photos"   # the app's default PHOTOS_DIR (next to the DB)
+    for v in fixtures.get("visitors", []):
+        c.execute("DELETE FROM movements WHERE plate LIKE ?", (f"%{v['plate'][-4:]}",))
+        c.execute("DELETE FROM vehicles WHERE plate LIKE ?", (f"%{v['plate'][-4:]}",))
+        ts = _dt.datetime.now() - _dt.timedelta(minutes=v.get("minutes_ago", 60))
+        rel = None
+        if v.get("photo"):
+            rel = f"{ts:%Y-%m}/{ts:%Y-%m-%d}-demo{Path(v['photo']).suffix}"
+            (photos / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(HERE / v["photo"], photos / rel)
+        c.execute("INSERT INTO movements (plate, kind, direction, ts, visitor_house, photo, plate_read) "
+                  "VALUES (?, 'visitor', 'in', ?, ?, ?, ?)",
+                  (v["plate"], seed_demo.fmt_ts(ts), str(v["house"]), rel, 1 if rel else None))
     c.commit()
     c.close()
 
@@ -342,7 +399,11 @@ def record(board, audio, base, raw_dir, headed):
     scale = 2
     timeline = []  # (step_index, offset_seconds)
     with sync_playwright() as pw:
-        browser = pw.chromium.launch(headless=not headed)
+        launch_args = []
+        if board.get("fake_camera"):   # the camera page sees this picture as the phone camera
+            launch_args = ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream",
+                           f"--use-file-for-fake-video-capture={fake_camera_file(board['fake_camera'])}"]
+        browser = pw.chromium.launch(headless=not headed, args=launch_args)
         # Render the phone layout at 2x natively: the window is 2x the phone
         # size and the page's viewport meta is rewritten to the phone width,
         # so Chromium lays out at 390 CSS px and paints at 780 device px.
@@ -353,6 +414,7 @@ def record(board, audio, base, raw_dir, headed):
             viewport=size, is_mobile=True, device_scale_factor=1,
             locale="en-IN", timezone_id="Asia/Kolkata",
             record_video_dir=str(raw_dir), record_video_size=size,
+            permissions=["camera"] if board.get("fake_camera") else [],
         )
 
         def force_phone_viewport(route):
@@ -362,10 +424,11 @@ def record(board, audio, base, raw_dir, headed):
             if not 200 <= resp.status < 300:
                 route.fulfill(response=resp)
                 return
-            body = resp.text()
-            if "text/html" in resp.headers.get("content-type", ""):
-                body = re.sub(r'(<meta name="viewport" content=")[^"]*"',
-                              rf'\g<1>width={vp["width"]}"', body)
+            if "text/html" not in resp.headers.get("content-type", ""):
+                route.fulfill(response=resp)      # images etc.: pass the bytes through untouched
+                return
+            body = re.sub(r'(<meta name="viewport" content=")[^"]*"',
+                          rf'\g<1>width={vp["width"]}"', resp.text())
             route.fulfill(response=resp, body=body)
 
         ctx.route(lambda url: "/static/" not in url, force_phone_viewport)
@@ -380,7 +443,12 @@ def record(board, audio, base, raw_dir, headed):
           ob.observe(document, {childList: true, subtree: true});
         })();""" % (vp["width"], vp["width"]))
         page = ctx.new_page()
-        t0 = time.monotonic()
+        t0 = time.monotonic()  # the recording starts with the page; frames up to `trim` are cut
+        if board.get("login") in ("guard", "admin"):   # signed in off camera (inside the cut)
+            page.goto(base + "/login")
+            page.fill("input[name=password]", board["login"])
+            with page.expect_navigation():
+                page.press("input[name=password]", "Enter")
         page.goto(base + board.get("start_url", "/"))
         page.wait_for_load_state("networkidle")
         page.wait_for_timeout(1000 * (0.4))
@@ -563,6 +631,9 @@ def main():
     ap.add_argument("--headed", action="store_true", help="show the browser while recording")
     ap.add_argument("--dry", action="store_true",
                     help="no TTS: 2.5s per step, keep only the silent recording (checks the actions)")
+    ap.add_argument("--silent", action="store_true",
+                    help="no voice yet: time each step from its text, save the screen pieces + a silent "
+                         "preview; add audio/<video>/NN.mp3 later and run --restitch")
     ap.add_argument("--restitch", action="store_true",
                     help="no re-recording: re-time the saved screen pieces to the current voice clips "
                          "(use after replacing audio/<video>/NN.mp3)")
@@ -572,13 +643,16 @@ def main():
     name = board.get("output") or Path(args.storyboard).stem
     OUT.mkdir(exist_ok=True)
 
-    print(f"[1/4] TTS ({args.voice}/{args.engine})")
+    print("[1/4] silent: timing from the text" if args.silent else f"[1/4] TTS ({args.voice}/{args.engine})")
     audio = []
     # audio_dir: use pre-recorded clips (NN.mp3 = Nth spoken step) instead of Polly.
     audio_dir = (HERE / board["audio_dir"]) if board.get("audio_dir") else None
     spoken = 0
     for step in board["steps"]:
-        if audio_dir and step.get("say"):
+        if args.silent:
+            # Hindi read at ElevenLabs speed 1.2 ≈ 2.6 words/s.
+            audio.append((None, 0.6 + len(step["say"].split()) / 2.6) if step.get("say") else None)
+        elif audio_dir and step.get("say"):
             spoken += 1
             clip = audio_dir / f"{spoken:02d}.mp3"
             if not clip.exists():
@@ -598,7 +672,10 @@ def main():
     work = Path(tempfile.mkdtemp(prefix="gk_tutorial_"))
     db = work / "demo.db"
     print(f"[2/4] demo server (temp DB {db})")
-    proc, base = start_server(db, free_port(), OUT / f"{name}.server.log")
+    extra = {}
+    if board.get("fake_plate_read"):
+        extra = {"GK_GEMINI_API_KEY": "tutorial-fake", "GK_GEMINI_URL": fake_plate_reader(board["fake_plate_read"])}
+    proc, base = start_server(db, free_port(), OUT / f"{name}.server.log", extra)
     try:
         assert base.startswith("http://127.0.0.1:"), "refusing to record against a non-local server"
         seed(db, board.get("fixtures", {}))
@@ -618,6 +695,10 @@ def main():
     shutil.copy(raw, OUT / f"{name}.raw.webm")
     shutil.rmtree(work, ignore_errors=True)
     out = stitch(board, name, audio)
+    if args.silent:
+        silent = out.with_name(f"{name}.silent.mp4")
+        out.rename(silent)
+        out = silent
     print(f"done → {out}  ({probe_duration(out):.1f}s)")
 
 
