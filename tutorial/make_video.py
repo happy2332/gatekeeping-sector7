@@ -445,7 +445,7 @@ def record(board, audio, base, raw_dir, headed):
         page = ctx.new_page()
         t0 = time.monotonic()  # the recording starts with the page; frames up to `trim` are cut
         if board.get("login") in ("guard", "admin"):   # signed in off camera (inside the cut)
-            page.goto(base + "/login")
+            page.goto(base + ("/admin/login" if board["login"] == "admin" else "/g/login"))
             page.fill("input[name=password]", board["login"])
             with page.expect_navigation():
                 page.press("input[name=password]", "Enter")

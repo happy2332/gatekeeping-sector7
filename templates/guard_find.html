@@ -75,7 +75,7 @@
     results.innerHTML = '<div class="g-none" style="background:#e0f2fe;color:#075985"><div class="x">⏳</div></div>';
     try {
       const r = await fetch('/api/guard/find?' + (mode === 'house' ? 'house=' : 'last4=') + digits);
-      if (r.redirected || r.status === 401 || r.status === 403) { location.href = '/login?next=/g/find'; return; }
+      if (r.redirected || r.status === 401 || r.status === 403) { location.href = '/g/login?next=/g/find'; return; }
       const data = await r.json();
       results.innerHTML = data.length ? data.map(card).join('')
         : `<div class="g-none"><div class="x">✗</div><div class="num">${mode === 'house' ? '🏠 ' : ''}${esc(digits)}</div><div>नहीं मिली</div></div>`;

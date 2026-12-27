@@ -79,7 +79,7 @@ def get_house_id(number, floor):
 # ----- setup data -----
 section("SETUP")
 # Log in as admin to seed houses + vehicles, then log out before AUTH section.
-post("/login", form={"password": ADMIN_PASSWORD})
+post("/admin/login", form={"password": ADMIN_PASSWORD})
 post("/houses/new", form={"number": "101", "floor": "ground", "owner_name": "Sharma", "phone": "9000000001", "plate": "DL3CAB1234"})
 post("/houses/new", form={"number": "102", "floor": "first",  "owner_name": "Kapoor", "phone": "9000000002", "plate": "DL8CAF7788"})
 post("/houses/new", form={"number": "201", "floor": "ground", "owner_name": "Iyer",   "phone": "9000000004", "plate": "HR26DK9999"})
@@ -99,22 +99,22 @@ status, body, loc = get("/admin")
 check("/admin without login redirects", status in (301, 302) and "/login" in (loc or ""),
       f"status={status} loc={loc}")
 
-status, _, _ = get("/login")
+status, _, _ = get("/admin/login")
 check("/login renders", status == 200)
 
 # Anonymous visitors can only use the public Find page (/) and the resident
 # My profile sign-in. Staff pages and the JSON APIs (which return owner names
 # and phones) redirect to login.
-status, _, _ = get("/")
+status, _, _ = get("/old")
 check("anon: GET / works without login", status == 200)
 for path in ["/vehicles/new", "/api/houses/lookup?number=101&floor=ground",
              "/api/vehicles/search?q=1234", "/api/house/1", "/api/recent-movements"]:
     status, _, loc = get(path)
     check(f"anon: GET {path.split('?')[0]} redirects to login",
           status in (301, 302) and "/login" in (loc or ""), f"status={status} loc={loc}")
-status, _, loc = get("/me")
+status, _, loc = get("/old/me")
 check("anon: GET /me redirects to resident sign-in",
-      status in (301, 302) and "/me/login" in (loc or ""), f"status={status} loc={loc}")
+      status in (301, 302) and "/old/me/login" in (loc or ""), f"status={status} loc={loc}")
 status, _, loc = get("/log")
 check("resident: GET /log redirects (admin-only)",
       status in (301, 302) and "/login" in (loc or ""))
@@ -125,7 +125,7 @@ status, _, loc = get("/inside")
 check("resident: GET /inside redirects (admin-only)",
       status in (301, 302) and "/login" in (loc or ""))
 # The search landing page exists
-status, body, _ = get("/")
+status, body, _ = get("/old")
 check("resident: search landing has 'Find' heading",
       "<h1>Find</h1>" in body)
 # Resident cannot post log
@@ -139,7 +139,7 @@ check("resident cannot GET /gate (redirected)",
       status in (301, 302) and "/login" in (loc or ""))
 
 # Wrong password — flash appears on the POST response itself (200, re-renders form)
-status, body, _ = post("/login", form={"password": "wrong"})
+status, body, _ = post("/admin/login", form={"password": "wrong"})
 check("wrong password keeps user out — flash 'Incorrect password'",
       "incorrect password" in body.lower(), f"status={status}")
 
@@ -148,7 +148,7 @@ check("still no /admin access after wrong password",
       status in (301, 302) and "/login" in (loc or ""))
 
 # Correct password
-status, body, loc = post("/login", form={"password": ADMIN_PASSWORD})
+status, body, loc = post("/admin/login", form={"password": ADMIN_PASSWORD})
 check("correct password redirects to admin",
       status in (301, 302) and ("/admin" in (loc or "")),
       f"status={status} loc={loc}")
@@ -162,7 +162,7 @@ check("/admin shows movement count", "3 log entries" in body)
 section("GUARD ROLE")
 # Re-login as guard
 post("/logout")
-status, body, _ = post("/login", form={"password": GUARD_PASSWORD if (GUARD_PASSWORD := os.environ.get('GUARD_PASSWORD','guard')) else 'guard'})
+status, body, _ = post("/g/login", form={"password": GUARD_PASSWORD if (GUARD_PASSWORD := os.environ.get('GUARD_PASSWORD','guard')) else 'guard'})
 status, _, _ = get("/admin")
 check("guard cannot reach /admin (redirected to login)", status in (301, 302))
 status, _, loc = post("/houses/new", form={"number": "555", "floor": "ground", "owner_name": "X",
@@ -179,7 +179,7 @@ status, _, _ = post("/api/log",
 check("guard CAN POST /api/log", status == 200)
 # Re-login as admin for the rest of the suite
 post("/logout")
-post("/login", form={"password": ADMIN_PASSWORD})
+post("/admin/login", form={"password": ADMIN_PASSWORD})
 
 
 # ----- delete vehicle (auto-deletes house when last vehicle) -----

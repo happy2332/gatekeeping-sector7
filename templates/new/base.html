@@ -23,6 +23,11 @@
     {% block content %}{% endblock %}
   </main>
   {% block foot %}{% endblock %}
+  <footer class="n-credit">
+    Made by Happy Mittal &amp; Arnab Samanta<br>
+    {% if admin_contact_wa %}<a href="https://wa.me/{{ admin_contact_wa }}?text={{ 'Gatekeeper app issue: ' | urlencode }}"
+       target="_blank" rel="noopener">Report an issue</a>{% endif %}
+  </footer>
 </div>
 {% block scripts %}{% endblock %}
 </body>

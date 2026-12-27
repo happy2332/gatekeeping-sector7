@@ -16,6 +16,8 @@ a { color: #1d4ed8; }
 .n-foot small { display: block; color: #94a3b8; margin-top: .8rem; font-size: .75rem; }
 .n-foot small a { color: #94a3b8; }
 [hidden] { display: none !important; }
+.n-credit { text-align: center; color: #64748b; font-size: .85rem; padding: 0 1rem 1.4rem; line-height: 1.7; }
+.n-credit a { color: #0d9488; font-weight: 700; }
 
 /* Tabs */
 .n-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: .5rem; margin-bottom: .8rem; }

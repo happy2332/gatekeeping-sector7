@@ -9,10 +9,10 @@
 </head>
 <body>
   <header class="topbar">
-    <a href="{{ url_for('index') }}" class="brand">Gatekeeper · Sector 7 Pocket C</a>
+    <a href="{{ url_for('index' if old_ui else 'new_index') }}" class="brand">Gatekeeper · Sector 7 Pocket C</a>
     <nav>
-      <a href="{{ url_for('index') }}">Find</a>
-      <a href="{{ url_for('me') }}">My profile</a>
+      <a href="{{ url_for('index' if old_ui else 'new_index') }}">Find</a>
+      <a href="{{ url_for('me' if old_ui else 'new_me') }}">My profile</a>
       {% if is_guard %}<a href="{{ url_for('gate') }}">Gate</a>{% endif %}
       {% if is_admin %}
         <a href="{{ url_for('vehicle_new') }}">Add</a>
@@ -25,7 +25,7 @@
           <button class="link" style="color:#d1d5db">log out</button>
         </form>
       {% elif not resident_phone %}
-        <a href="{{ url_for('login') }}">Staff</a>
+        {% if old_ui %}<a href="{{ url_for('admin_login') }}">Staff</a>{% endif %}
       {% endif %}
     </nav>
   </header>

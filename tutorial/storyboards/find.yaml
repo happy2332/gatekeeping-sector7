@@ -6,7 +6,7 @@ title: Gatekeeper — गाड़ी कैसे खोजें
 output: resident_find
 audio_dir: audio/find        # ElevenLabs clips 01..12.mp3, one per spoken step
 viewport: {width: 390, height: 844}
-start_url: /
+start_url: /old        # the old design (the new one is at /)
 
 fixtures:
   houses:

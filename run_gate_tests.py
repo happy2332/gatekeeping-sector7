@@ -78,7 +78,7 @@ def get_house_id(number, floor):
 # -----------------------------------------------------------------
 # Setup: log in as admin (so we can create houses), then test as guard.
 section("SETUP")
-post("/login", form={"password": ADMIN_PASSWORD})
+post("/admin/login", form={"password": ADMIN_PASSWORD})
 # Each house registered with its initial vehicle inline (the new model).
 post("/houses/new", form={"number": "101", "floor": "ground", "owner_name": "Sharma", "phone": "9000000001", "plate": "DL3CAB1234"})
 post("/houses/new", form={"number": "102", "floor": "first",  "owner_name": "Kapoor", "phone": "9000000002", "plate": "DL8CAF7788"})

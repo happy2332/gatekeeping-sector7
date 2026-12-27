@@ -7,7 +7,7 @@ title: Gatekeeper — अपनी प्रोफ़ाइल बनाएं
 output: resident_profile
 audio_dir: audio/profile     # ElevenLabs clips 01..NN.mp3, one per spoken step
 viewport: {width: 390, height: 844}
-start_url: /
+start_url: /old        # the old design (the new one is at /)
 
 fixtures:
   reserved_contains: ["DQ4521", "KT7788"]   # demo plates must be free

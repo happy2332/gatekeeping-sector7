@@ -80,7 +80,7 @@ def section(title):
 
 
 # Admin login (we want to be able to delete via /admin/vehicles/.../delete)
-post("/login", {"password": ADMIN_PASSWORD})
+post("/admin/login", {"password": ADMIN_PASSWORD})
 
 
 # -------------------------------------------------------------

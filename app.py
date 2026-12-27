@@ -175,7 +175,7 @@ def guard_required(view):
     @wraps(view)
     def wrapped(*args, **kwargs):
         if not role_at_least("guard"):
-            return redirect(url_for("login", next=request.path))
+            return redirect(url_for("guard_login", next=request.path))
         return view(*args, **kwargs)
     return wrapped
 
@@ -184,7 +184,7 @@ def admin_required(view):
     @wraps(view)
     def wrapped(*args, **kwargs):
         if not role_at_least("admin"):
-            return redirect(url_for("login", next=request.path))
+            return redirect(url_for("admin_login", next=request.path))
         return view(*args, **kwargs)
     return wrapped
 
@@ -217,6 +217,8 @@ def inject_role():
         "resident_phone": current_resident_phone(),
         "admin_contact": filter_phone("+" + ADMIN_CONTACT) if len(ADMIN_CONTACT) == 12 else None,
         "admin_contact_tel": "+" + ADMIN_CONTACT if len(ADMIN_CONTACT) == 12 else None,
+        "admin_contact_wa": ADMIN_CONTACT if len(ADMIN_CONTACT) == 12 else None,
+        "old_ui": not _new_ui(),
     }
 
 
@@ -467,7 +469,7 @@ def plate_like(q):
     return f"%{normalise_plate(q) or q.upper()}%"
 
 
-@app.route("/")
+@app.route("/old")
 def index():
     """Public landing — exact match shows a card; otherwise show partial matches."""
     db = get_db()
@@ -1416,14 +1418,14 @@ def current_resident_phone():
 
 
 # ---- Two resident UIs side by side --------------------------------------------
-# The same views serve the current pages (/, /me…) and the new design under
-# /new/… : only the template folder (templates/new/) and the links differ, so
+# The same views serve the new design (/, /me…, templates/new/) and the old
+# one under /old/… : only the template folder and the links differ, so
 # the PIN / SMS-code / profile rules are shared and can't drift apart.
-NEW_UI_PREFIX = "/new"
+OLD_UI_PREFIX = "/old"
 
 
 def _new_ui():
-    return request.path == NEW_UI_PREFIX or request.path.startswith(NEW_UI_PREFIX + "/")
+    return not (request.path == OLD_UI_PREFIX or request.path.startswith(OLD_UI_PREFIX + "/"))
 
 
 def _tpl(name):
@@ -1551,7 +1553,7 @@ def _pin_problem(pin, pin2):
     return None
 
 
-@app.route("/me")
+@app.route("/old/me")
 @resident_required
 def me():
     return _profile_page(get_db(), current_resident_phone(), request.args.get("edit") == "1")
@@ -1561,7 +1563,7 @@ RESET_NEEDED_MSG = ("3 wrong PINs, so this PIN no longer works. "
                     "Tap “Get my PIN” to get an SMS code and set a new PIN.")
 
 
-@app.route("/me/login", methods=["GET", "POST"])
+@app.route("/old/me/login", methods=["GET", "POST"])
 def resident_login():
     if current_resident_phone():
         return redirect(_url("me"))
@@ -1605,7 +1607,7 @@ def resident_login():
     return render_template(_tpl("me_login.html"), phone="")
 
 
-@app.post("/me/logout")
+@app.post("/old/me/logout")
 def resident_logout():
     session.pop("resident_phone", None)
     session.pop("resident_pin_ver", None)
@@ -1613,7 +1615,7 @@ def resident_logout():
     return redirect(_url("index"))
 
 
-@app.route("/me/get-pin", methods=["GET", "POST"])
+@app.route("/old/me/get-pin", methods=["GET", "POST"])
 def get_pin():
     enabled = bool(SMS_HOOK_SECRET and PHONE_WEBHOOK_URL)
     ctx = dict(enabled=enabled, admin_number=PIN_REQUEST_NUMBER, ttl=OTP_TTL_MINUTES,
@@ -1647,7 +1649,7 @@ def get_pin():
     return render_template(_tpl("me_get_pin.html"), phone="", sent=False, **ctx)
 
 
-@app.route("/me/set-pin", methods=["GET", "POST"])
+@app.route("/old/me/set-pin", methods=["GET", "POST"])
 def set_pin():
     phone = _otp_verified_phone()
     if not phone:
@@ -1681,7 +1683,7 @@ def set_pin():
     return render_template(_tpl("me_set_pin.html"), phone=phone)
 
 
-@app.route("/me/change-pin", methods=["GET", "POST"])
+@app.route("/old/me/change-pin", methods=["GET", "POST"])
 @resident_required
 def change_pin():
     phone = current_resident_phone()
@@ -1799,7 +1801,7 @@ def _save_profile(db, phone, form):
     return None, []
 
 
-@app.post("/me")
+@app.post("/old/me")
 @resident_required
 def me_save():
     db, phone = get_db(), current_resident_phone()
@@ -1963,25 +1965,22 @@ def _staff_fails(db, ip):
                       (ip, _ts_plus(days=-1))).fetchone()["c"]
 
 
-@app.route("/login", methods=["GET", "POST"])
-def login():
+def _staff_login(role):
+    """Sign-in for one role: /g/login takes only the guard password, /admin/login
+    only the admin one. 3 wrong passwords per device per 24 h across both pages."""
     db, ip = get_db(), client_ip()
     if _staff_fails(db, ip) >= STAFF_LOGIN_MAX_FAILS:
         # No more tries from this device for 24 hours, right or wrong.
-        return render_template("login.html", blocked=True)
+        return render_template("login.html", blocked=True, role=role)
     if request.method == "POST":
         password = request.form.get("password", "")
-        ok = (secrets.compare_digest(password, ADMIN_PASSWORD) or
-              secrets.compare_digest(password, GUARD_PASSWORD))
-        if ok:
+        if secrets.compare_digest(password, ADMIN_PASSWORD if role == "admin" else GUARD_PASSWORD):
             db.execute("DELETE FROM staff_login_failures WHERE ip = ?", (ip,))
             db.commit()
-        if secrets.compare_digest(password, ADMIN_PASSWORD):
-            session["role"] = "admin"
-            flash("Logged in as admin", "ok")
-            return redirect(_safe_next() or url_for("admin"))
-        if secrets.compare_digest(password, GUARD_PASSWORD):
-            session["role"] = "guard"
+            session["role"] = role
+            if role == "admin":
+                flash("Logged in as admin", "ok")
+                return redirect(_safe_next() or url_for("admin"))
             session.permanent = True        # the guard's phone stays signed in (90 days)
             return redirect(_safe_next() or url_for("guard_home"))
         db.execute("INSERT INTO staff_login_failures (ip, ts) VALUES (?, ?)", (ip, now_ist_str()))
@@ -1989,24 +1988,37 @@ def login():
         db.commit()
         left = STAFF_LOGIN_MAX_FAILS - _staff_fails(db, ip)
         if left <= 0:
-            return render_template("login.html", blocked=True)
+            return render_template("login.html", blocked=True, role=role)
         flash(f"Incorrect password. {left} {'try' if left == 1 else 'tries'} left.", "error")
-    return render_template("login.html", blocked=False)
+    return render_template("login.html", blocked=False, role=role)
+
+
+@app.route("/g/login", methods=["GET", "POST"])
+def guard_login():
+    return _staff_login("guard")
+
+
+@app.route("/admin/login", methods=["GET", "POST"])
+def admin_login():
+    return _staff_login("admin")
+
+
+@app.route("/login", methods=["GET", "POST"])
+def login():
+    """Old shared sign-in address: send people to the right page."""
+    nxt = _safe_next()
+    target = "guard_login" if nxt and (nxt.startswith("/g") or nxt.startswith("/gate")) else "admin_login"
+    return redirect(url_for(target, next=nxt), code=303 if request.method == "POST" else 302)
 
 
 @app.post("/logout")
 def logout():
-    session.pop("role", None)
+    role = session.pop("role", None)
     flash("Logged out", "ok")
-    return redirect(url_for("index"))
+    return redirect(url_for("guard_login" if role == "guard" else "admin_login"))
 
 
-# Back-compat redirects for the old admin URLs
-@app.route("/admin/login")
-def admin_login_redirect():
-    return redirect(url_for("login", next=request.args.get("next")))
-
-
+# Back-compat redirect for the old admin URL
 @app.post("/admin/logout")
 def admin_logout_redirect():
     return logout()
@@ -2295,9 +2307,8 @@ def seed_cmd():
     print("Seeded 6 houses with sample vehicles.")
 
 
-# ---- New resident UI (/new) -----------------------------------------------------
-# Same database and the same PIN / SMS-code views as the current pages; see
-# _new_ui(). Not linked from the current pages until it replaces them.
+# ---- New resident UI (the default; old one at /old) -----------------------------------------------------
+# Same database and the same PIN / SMS-code views as the old pages; see _new_ui().
 def _wa_number(phone):
     d = re.sub(r"\D", "", phone or "")
     return "91" + d if len(d) == 10 else d
@@ -2309,12 +2320,12 @@ def _phone_public(row):
     return not row["phone_masked"] or role_at_least("guard")
 
 
-@app.get("/new")
+@app.get("/")
 def new_index():
     return render_template("new/home.html")
 
 
-@app.get("/new/api/find")
+@app.get("/api/find")
 def new_api_find():
     """Live search. by=vehicle: at least 4 digits of the number (or the full number);
     by=house: a 3-digit house number → every owner of that house."""
@@ -2363,10 +2374,10 @@ def new_api_find():
     return jsonify(out)
 
 
-@app.get("/new/manifest.webmanifest")
+@app.get("/app.webmanifest")
 def new_manifest():
     data = {"name": "Gatekeeper · Sector 7 Pocket C", "short_name": "Gatekeeper",
-            "start_url": "/new", "scope": "/new", "display": "standalone",
+            "start_url": "/", "scope": "/", "display": "standalone",
             "background_color": "#ffffff", "theme_color": "#1e3a8a",
             "icons": [{"src": url_for("static", filename="icon-192.png"), "sizes": "192x192", "type": "image/png"},
                       {"src": url_for("static", filename="icon-512.png"), "sizes": "512x512", "type": "image/png"}]}
@@ -2374,7 +2385,7 @@ def new_manifest():
     return resp
 
 
-@app.post("/new/me/setup")
+@app.post("/me/setup")
 @resident_required
 def new_me_setup():
     """First visit: name, house, floor and the first vehicle in one go."""
@@ -2411,7 +2422,7 @@ def new_me_setup():
     return redirect(url_for("new_me"))
 
 
-@app.post("/new/me/details")
+@app.post("/me/details")
 @resident_required
 def new_me_details():
     db, phone = get_db(), current_resident_phone()
@@ -2432,7 +2443,7 @@ def new_me_details():
     return redirect(url_for("new_me"))
 
 
-@app.post("/new/me/vehicles")
+@app.post("/me/vehicles")
 @resident_required
 def new_me_vehicle_add():
     db, phone = get_db(), current_resident_phone()
@@ -2457,7 +2468,7 @@ def new_me_vehicle_add():
     return redirect(url_for("new_me"))
 
 
-@app.post("/new/me/vehicles/<int:vehicle_id>/remove")
+@app.post("/me/vehicles/<int:vehicle_id>/remove")
 @resident_required
 def new_me_vehicle_remove(vehicle_id):
     db, phone = get_db(), current_resident_phone()
@@ -2473,15 +2484,23 @@ def new_me_vehicle_remove(vehicle_id):
     return redirect(url_for("new_me"))
 
 
-# The current resident views, also served under /new with the new templates.
+# The shared resident views, served at /me… with the new templates.
 for _path, _view, _methods in (
-        ("/new/me", me, ["GET"]),
-        ("/new/me/login", resident_login, ["GET", "POST"]),
-        ("/new/me/logout", resident_logout, ["POST"]),
-        ("/new/me/get-pin", get_pin, ["GET", "POST"]),
-        ("/new/me/set-pin", set_pin, ["GET", "POST"]),
-        ("/new/me/change-pin", change_pin, ["GET", "POST"])):
+        ("/me", me, ["GET"]),
+        ("/me/login", resident_login, ["GET", "POST"]),
+        ("/me/logout", resident_logout, ["POST"]),
+        ("/me/get-pin", get_pin, ["GET", "POST"]),
+        ("/me/set-pin", set_pin, ["GET", "POST"]),
+        ("/me/change-pin", change_pin, ["GET", "POST"])):
     app.add_url_rule(_path, "new_" + _view.__name__, _view, methods=_methods)
+
+
+@app.route("/new", methods=["GET", "POST"])
+@app.route("/new/<path:rest>", methods=["GET", "POST"])
+def new_ui_moved(rest=""):
+    """The new design was tried at /new; saved home-screen icons and links still work."""
+    qs = request.query_string.decode()
+    return redirect("/" + rest + ("?" + qs if qs else ""), code=308)
 
 
 # Make sure the schema exists when the module is imported by gunicorn or Flask.
