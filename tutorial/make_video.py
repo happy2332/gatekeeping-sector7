@@ -441,6 +441,8 @@ def record(board, audio, base, raw_dir, headed):
 
         ctx.route(lambda url: "/static/" not in url, force_phone_viewport)
         ctx.add_init_script(OVERLAY_JS)
+        if board.get("init_script"):   # e.g. pre-dismiss a first-visit banner, off camera
+            ctx.add_init_script(board["init_script"])
         # Pages reached through a redirect skip the route handler, so also fix
         # the viewport meta the moment the parser inserts it.
         ctx.add_init_script("""(() => {

@@ -9,6 +9,8 @@ output: resident_find
 audio_dir: audio/resident_find   # ElevenLabs clips 01..NN.mp3, one per spoken step
 viewport: {width: 390, height: 844}
 start_url: /
+# The "Save to Home Screen" banner is not part of this video: mark it as already seen.
+init_script: "try { localStorage.setItem('gk_install_seen', '1'); } catch (e) {}"
 
 fixtures:
   houses:
@@ -25,39 +27,25 @@ steps:
       - wait: 1.0
 
   # 02
-  - say: "पहली बार ऐप खोलने पर नीचे यह बटन आता है। Save दबाइए, और ऐप को होम स्क्रीन पर रख लीजिए।"
-    do:
-      - highlight: "#install"
-      - wait: 3.0
-      - click: "#installYes"
-      - highlight: "#installHow"
-
-  # 03
-  - say: "फिर यह आपके फ़ोन में एक ऐप की तरह खुलेगा।"
-    do:
-      - wait: 1.6
-      - click: "#installYes"
-
-  # 04
   - say: "ऊपर दो बटन हैं। गाड़ी नंबर, और मकान नंबर।"
     do:
       - highlight: "#tabV"
       - wait: 1.6
       - highlight: "#tabH"
 
-  # 05
-  - say: "गाड़ी ढूँढने के लिए, बस नंबर प्लेट के आखिरी चार अंक लिखिए। जैसे, आठ, आठ, सात, दो।"
+  # 03
+  - say: "गाड़ी ढूँढने के लिए, बस नंबर प्लेट के आखिरी चार अंक लिखिए।"
     do:
-      - wait: 2.6
+      - wait: 1.8
       - type: ["#q", "8872"]
 
-  # 06
-  - say: "लिखते ही गाड़ी का कार्ड आ जाता है। Search बटन दबाने की ज़रूरत नहीं।"
+  # 04
+  - say: "लिखते ही गाड़ी का कार्ड आ जाता है।"
     do:
       - highlight: ".n-card"
 
-  # 07
-  - say: "इसमें गाड़ी का पूरा नंबर, मालिक का नाम, मकान नंबर, और फ़ोन नंबर दिखता है।"
+  # 05
+  - say: "इसमें गाड़ी का पूरा नंबर, मालिक का नाम, मकान नंबर, और phone नंबर दिखता है।"
     do:
       - highlight: ".n-card .n-plate"
       - wait: 1.8
@@ -65,17 +53,17 @@ steps:
       - wait: 1.8
       - highlight: ".n-card .n-phone"
 
-  # 08
+  # 06
   - say: "हरा Call बटन दबाते ही, सीधा फ़ोन लग जाता है।"
     do:
       - highlight: ".n-card .n-call"
 
-  # 09
+  # 07
   - say: "WhatsApp बटन दबाने पर, मालिक के लिए मैसेज तैयार मिलता है, कि आपकी गाड़ी रास्ता रोक रही है, कृपया हटा लीजिए।"
     do:
       - highlight: ".n-card .n-wa"
 
-  # 10
+  # 08
   - say: "पूरा नंबर लिखना हो, तो ABC बटन दबाइए। छोटे या बड़े अक्षर, या बीच में स्पेस, कोई फ़र्क नहीं पड़ता।"
     do:
       - wait: 1.4
@@ -83,21 +71,21 @@ steps:
       - type: ["#q", "hr 26 fm 8872"]
       - highlight: ".n-card"
 
-  # 11
+  # 09
   - say: "अगर गाड़ी रजिस्टर नहीं है, तो यह संदेश आता है।"
     do:
       - click: "#abc"
       - type: ["#q", "2468"]
       - highlight: ".n-none"
 
-  # 12
+  # 10
   - say: "तब फ़ोटो वाला बटन दबाकर, गाड़ी की फ़ोटो खींचिए।"
     do:
       - highlight: "[data-photo]"
       - wait: 1.6
       - photo: ["[data-photo]", assets/entry_car.png]
 
-  # 13
+  # 11
   - say: "फ़ोटो के साथ मैसेज भी तैयार है। Send to Group दबाइए, WhatsApp चुनिए, और सोसाइटी का ग्रुप चुन लीजिए।"
     do:
       - scroll: "#shotCap"
@@ -105,21 +93,21 @@ steps:
       - wait: 2.0
       - highlight: "#shotSend"
 
-  # 14
+  # 12
   - say: "किसी मकान के मालिक को ढूँढना हो, तो ऊपर मकान नंबर वाला बटन दबाइए।"
     do:
       - scroll: top
       - wait: 1.6
       - click: "#tabH"
 
-  # 15
-  - say: "मकान नंबर लिखिए, जैसे छह, तीन, तीन। उस मकान के सभी मालिक, फ़ोन नंबर के साथ दिख जाते हैं।"
+  # 13
+  - say: "मकान नंबर लिखिए। उस मकान के सभी मालिक, फ़ोन नंबर के साथ दिख जाते हैं।"
     do:
-      - wait: 2.0
+      - wait: 0.8
       - type: ["#q", "633"]
       - highlight: "#results"
 
-  # 16
+  # 14
   - say: "बस इतना ही! गाड़ी नंबर या मकान नंबर लिखिए, और तुरंत संपर्क कीजिए।"
     do:
       - scroll: top

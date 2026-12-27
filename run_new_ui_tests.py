@@ -100,7 +100,7 @@ section("HOME: NO LOGIN, BOTH UIs LIVE")
 st, body, _, _ = Client().get("/")
 check("/ opens the new home without login", st == 200 and 'id="tabV"' in body and 'id="tabH"' in body, st)
 check("vehicle tab first, numeric keyboard", 'aria-selected="true"' in body.split('id="tabH"')[0] and 'inputmode="numeric"' in body)
-check("profile link + old version link + credits + WhatsApp report", 'href="/me"' in body and 'href="/old"' in body
+check("profile link + credits + WhatsApp report, no old-version link", 'href="/me"' in body and 'href="/old"' not in body
       and "Made by Happy Mittal" in body and "wa.me/919999900000?text=Gatekeeper" in body)
 check("install manifest linked", "/app.webmanifest" in body)
 st, body, _, _ = Client().get("/old")
