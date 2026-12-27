@@ -114,9 +114,11 @@ def jpeg(say):
     return b"\xff\xd8\xff\xe0" + f"SAY:{say};".encode() + os.urandom(64)
 
 
-def upload(c, photo, house, follow=True):
+def upload(c, photo, house, last4="1111", follow=True):
     boundary = uuid.uuid4().hex
     parts = []
+    if last4 is not None:
+        parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="last4"\r\n\r\n{last4}\r\n'.encode())
     if house is not None:
         parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="house_number"\r\n\r\n{house}\r\n'.encode())
     if photo is not None:
@@ -151,6 +153,10 @@ check("anonymous upload refused", st in (301, 302, 401, 403), st)
 check("refused upload saved nothing", not db_exec("SELECT id FROM movements"))
 
 section("CHECKS")
+st, body = upload(guard, jpeg("HR26AB1111"), "629", last4=None)
+check("no last 4 digits → 400", st == 400 and "last 4 digits" in body, body)
+st, body = upload(guard, jpeg("HR26AB1111"), "629", last4="11a1")
+check("last 4 must be 4 digits → 400", st == 400, body)
 st, body = upload(guard, jpeg("HR26AB1111"), None)
 check("no house number → 400", st == 400 and "house number" in body.lower(), body)
 st, body = upload(guard, jpeg("HR26AB1111"), "50")
@@ -195,39 +201,45 @@ _, body, _, _ = Client().get("/?q=HR26AB1111")
 check("Find shows the photo-read visitor car", "HR26AB1111" in body and "629" in body)
 
 section("NOT READ")
-st, body = upload(guard, jpeg("NONE"), "640")
+st, body = upload(guard, jpeg("NONE"), "640", last4="4589")
 r = j(body)
-check("unreadable plate still checks in", st == 200 and r.get("read") is False and str(r.get("house")) == "640", body)
+check("unreadable plate: saved with the guard's 4 digits", st == 200 and r.get("read") is False and
+      r.get("plate") == "4589" and str(r.get("house")) == "640", body)
 nid = r.get("id")
 _, body, _, _ = guard.get("/api/recent-movements?limit=5")
-check("recent shows 'not read' entry", j(body)[0]["plate"] == "" and j(body)[0]["read"] is False)
+check("recent shows the 4 digits, flagged not read", j(body)[0]["plate"] == "4589" and j(body)[0]["read"] is False)
+_, body, _, _ = Client().get("/?q=4589")
+check("Find '4589' finds the guard's entry", "4589" in body and "640" in body)
 _, body, _, _ = admin.get("/log?kind=unread")
-check("admin Log 'Number not read' filter lists it", "Not read" in body and f"/admin/movements/{nid}/plate" in body)
+check("admin Log 'Number not read' filter lists it", "full number not read" in body and f"/admin/movements/{nid}/plate" in body)
 st, _, _, _ = guard.post(f"/admin/movements/{nid}/plate", {"plate": "DL1CAA0001"}, follow=False)
 check("guard can't fix plates (admin only)", st in (301, 302, 401, 403) and
-      db_exec("SELECT plate FROM movements WHERE id = ?", (nid,))[0][0] == "", st)
-_, body, _, _ = admin.post(f"/admin/movements/{nid}/plate", {"plate": "dl1c aa 0001"})
-check("admin types the number from the photo", db_exec("SELECT plate, plate_read FROM movements WHERE id = ?", (nid,))[0] == ("DL1CAA0001", None))
+      db_exec("SELECT plate FROM movements WHERE id = ?", (nid,))[0][0] == "4589", st)
+_, body, _, _ = admin.post(f"/admin/movements/{nid}/plate", {"plate": "dl1c aa 4589"})
+check("admin types the number from the photo", db_exec("SELECT plate, plate_read FROM movements WHERE id = ?", (nid,))[0] == ("DL1CAA4589", None))
+st, body = upload(guard, jpeg("MH12ZZ9999"), "646", last4="1357")
+check("Gemini reads a different number than the guard typed → guard's 4 digits win, flagged",
+      j(body).get("plate") == "1357" and j(body).get("read") is False, body)
 _, body, _, _ = admin.get("/log?kind=unread")
 check("fixed entry leaves the 'not read' list", f"/admin/movements/{nid}/plate" not in body)
 
 section("FALLBACKS")
 CALLS.clear()
-st, body = upload(guard, jpeg("LITE429:UP16XY4242"), "641")
+st, body = upload(guard, jpeg("LITE429:UP16XY4242"), "641", last4="4242")
 check("Flash-Lite out of quota → 3.8 Flash reads it", st == 200 and j(body).get("plate") == "UP16XY4242" and
       [c["model"] for c in CALLS] == ["gemini-3.5-flash-lite", "gemini-3.8-flash"], [c["model"] for c in CALLS])
-st, body = upload(guard, jpeg("ERRALL"), "642")
-check("both models down → still saved as not read", st == 200 and j(body).get("read") is False, body)
-st, body = upload(guard, jpeg("<img src=x onerror=alert(1)>"), "643")
+st, body = upload(guard, jpeg("ERRALL"), "642", last4="2468")
+check("both models down → still saved with the 4 digits", st == 200 and j(body).get("read") is False and j(body).get("plate") == "2468", body)
+st, body = upload(guard, jpeg("<img src=x onerror=alert(1)>"), "643", last4="1001")
 check("Gemini's reply can't inject HTML (letters/digits only)", "<" not in j(body).get("plate", "") and st == 200, body)
-st, body = upload(guard, jpeg("Sorry, I can't see a plate"), "644")
+st, body = upload(guard, jpeg("Sorry, I can't see a plate"), "644", last4="1002")
 check("a chatty reply without digits counts as not read", j(body).get("read") is False, body)
 
 section("RESIDENT CAR WITHOUT STICKER")
 db_exec("INSERT INTO houses (number, owner_name, phone, floor) VALUES ('655', 'Photo Owner', '+919810000655', NULL)")
 hid = db_exec("SELECT MAX(id) FROM houses")[0][0]
 db_exec("INSERT INTO vehicles (house_id, plate) VALUES (?, 'HR26PH6550')", (hid,))
-st, body = upload(guard, jpeg("HR26PH6550"), "655")
+st, body = upload(guard, jpeg("HR26PH6550"), "655", last4="6550")
 row = db_exec("SELECT kind, house_id FROM movements WHERE id = ?", (j(body).get("id"),))[0]
 check("registered plate → linked to its owner as resident", row == ("resident", hid), row)
 
@@ -237,7 +249,7 @@ old = "2026-10/old-test.jpg"
 open(os.path.join(PHOTOS, old), "wb").write(jpeg("x"))
 db_exec("INSERT INTO movements (plate, kind, direction, ts, photo, plate_read) VALUES "
         "('OLD1', 'visitor', 'in', datetime('now', '+330 minutes', '-31 days'), ?, 1)", (old,))
-upload(guard, jpeg("HR26NE7777"), "645")
+upload(guard, jpeg("HR26NE7777"), "645", last4="7777")
 check("31-day-old photo file removed", not os.path.exists(os.path.join(PHOTOS, old)))
 check("…and unlinked from its entry", db_exec("SELECT photo FROM movements WHERE plate = 'OLD1'")[0][0] is None)
 

@@ -98,11 +98,10 @@ check("can resolve all 4 house ids", all([a101, a102_1, a102_2, b201]),
 section("GATE — page renders")
 status, body, _ = get("/gate")
 check("/gate returns 200", status == 200)
-check("/gate has vehicle search box", 'id="vehicleSearch"' in body)
-check("/gate has photo check-in for visitors", 'id="photoInput"' in body and 'capture="environment"' in body)
-check("/gate visitor form is just photo + house number", 'id="houseInput"' in body and 'id="visitorPhone"' not in body
-      and 'id="visitorPlate"' not in body)
-check("/gate references search API", "/api/vehicles/search" in body)
+check("/gate is one screen: live camera + numpad + DONE", 'id="video"' in body and 'id="pad"' in body
+      and 'id="done"' in body and 'class="topbar"' not in body)
+check("/gate asks only photo, last 4 digits, house number", "Last 4 digits" in body and "House number" in body
+      and 'type="tel"' not in body and 'name="owner_name"' not in body)
 
 
 # -----------------------------------------------------------------
@@ -234,12 +233,6 @@ status, body, _ = post("/api/log", json_body={
     "plate": "MH12AA4444", "direction": "in", "kind": "visitor", "house_number": "201", "house_floor": "tenth",
     "phone": "9988776604"})
 check("bad floor value → 400", status == 400, body)
-_, body, _ = get("/gate")
-form = body.split('id="photoForm"')[1].split("</form>")[0]
-check("gate form: photo + house red-asterisked, nothing else", form.count('class="req"') == 2
-      and 'name="owner_name"' not in form and 'type="tel"' not in form)
-
-
 # -----------------------------------------------------------------
 section("UNKNOWN KIND REJECTED")
 

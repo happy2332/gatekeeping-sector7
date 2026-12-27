@@ -45,7 +45,8 @@
           <td data-label="Date" class="muted" data-sort-value="{{ r.ts }}">{{ r.ts | as_date }}</td>
           <td data-label="Time" class="muted" data-sort-value="{{ r.ts }}">{{ r.ts | as_time12 }}</td>
           <td data-label="Vehicle">
-            {% if r.plate %}<strong>{{ r.plate }}</strong>{% else %}<span class="badge" style="background:#fef3c7;color:#92400e">Not read</span>{% endif %}
+            <strong>{{ r.plate or '—' }}</strong>
+            {% if r.plate_read == 0 %}<span class="badge" style="background:#fef3c7;color:#92400e" title="The guard typed the last 4 digits; the full number wasn't read from the photo">full number not read</span>{% endif %}
             {% if r.photo %}<a href="{{ url_for('movement_photo', movement_id=r.id) }}" target="_blank" rel="noopener" title="Photo">📷</a>{% endif %}
             {% if is_admin and r.plate_read == 0 %}
               <form method="post" action="{{ url_for('admin_fix_plate', movement_id=r.id) }}" class="row" style="margin-top:.3rem;gap:.3rem">

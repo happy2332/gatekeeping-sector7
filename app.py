@@ -188,7 +188,7 @@ def security_headers(resp):
     resp.headers.setdefault("X-Frame-Options", "DENY")
     resp.headers.setdefault("X-Content-Type-Options", "nosniff")
     resp.headers.setdefault("Referrer-Policy", "same-origin")
-    resp.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    resp.headers.setdefault("Permissions-Policy", "camera=(self), microphone=(), geolocation=()")  # camera: gate page
     if app.config.get("SESSION_COOKIE_SECURE"):
         resp.headers.setdefault("Strict-Transport-Security", "max-age=31536000")
     return resp
@@ -1012,7 +1012,12 @@ def _delete_old_photos(db):
 @app.post("/api/checkin-photo")
 @guard_required
 def api_checkin_photo():
-    """Gate visitor check-in: photo of the number plate + house number. Nothing else."""
+    """Gate visitor check-in: photo of the number plate + last 4 digits + house number.
+    The guard's 4 digits are always kept; if Gemini reads the plate and it ends in
+    those digits, the full number (HR26FM8872) is saved instead."""
+    last4 = request.form.get("last4", "").strip()
+    if not re.fullmatch(r"\d{4}", last4):
+        return jsonify({"error": "Type the last 4 digits of the vehicle number"}), 400
     number = validate_house_number(request.form.get("house_number", ""))
     if number is None:
         return jsonify({"error": f"Enter the house number ({HOUSE_NUMBER_MIN}–{HOUSE_NUMBER_MAX})"}), 400
@@ -1026,15 +1031,16 @@ def api_checkin_photo():
     if not mime:
         return jsonify({"error": "That isn't a photo. Take a photo of the number plate."}), 400
 
-    plate = _read_plate(data, mime)
+    read = _read_plate(data, mime)
+    full = bool(read and read.endswith(last4))
+    plate = read if full else last4
     db = get_db()
     now = now_ist_str()
-    if plate:
-        last = db.execute("SELECT ts FROM movements WHERE plate = ? AND ts >= ? ORDER BY id DESC LIMIT 1",
-                          (plate, _ts_plus(minutes=-CHECKIN_REPEAT_MINUTES))).fetchone()
-        if last:
-            at = _parse_ts(last["ts"]).strftime("%I:%M %p").lstrip("0")
-            return jsonify({"error": f"{plate} was already checked in at {at}"}), 409
+    last = db.execute("SELECT ts FROM movements WHERE plate = ? AND ts >= ? ORDER BY id DESC LIMIT 1",
+                      (plate, _ts_plus(minutes=-CHECKIN_REPEAT_MINUTES))).fetchone()
+    if last:
+        at = _parse_ts(last["ts"]).strftime("%I:%M %p").lstrip("0")
+        return jsonify({"error": f"{plate} was already checked in at {at}"}), 409
 
     ext = {"image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "image/heic": "heic"}[mime]
     sub = now[:7]                                    # YYYY-MM
@@ -1044,16 +1050,16 @@ def api_checkin_photo():
         out.write(data)
 
     # A resident car without a sticker: link it to the owner's house.
-    veh = db.execute("SELECT id, house_id FROM vehicles WHERE UPPER(plate) = ?", (plate,)).fetchone() if plate else None
+    veh = db.execute("SELECT id, house_id FROM vehicles WHERE UPPER(plate) = ?", (plate,)).fetchone() if full else None
     kind = "resident" if veh else "visitor"
     cur = db.execute(
         "INSERT INTO movements (house_id, vehicle_id, plate, kind, direction, visitor_house, photo, plate_read, ts) "
         "VALUES (?, ?, ?, ?, 'in', ?, ?, ?, ?)",
-        (veh["house_id"] if veh else None, veh["id"] if veh else None, plate or "", kind,
-         None if veh else str(number), name, 1 if plate else 0, now))
+        (veh["house_id"] if veh else None, veh["id"] if veh else None, plate, kind,
+         None if veh else str(number), name, 1 if full else 0, now))
     _delete_old_photos(db)
     db.commit()
-    return jsonify({"id": cur.lastrowid, "plate": plate or "", "read": bool(plate), "house": number, "kind": kind})
+    return jsonify({"id": cur.lastrowid, "plate": plate, "read": full, "house": number, "kind": kind})
 
 
 @app.get("/movements/<int:movement_id>/photo")
