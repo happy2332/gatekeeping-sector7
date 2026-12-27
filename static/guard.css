@@ -38,9 +38,11 @@ html, body { margin: 0; height: 100%; background: #0f172a; font-family: system-u
 .g-card .tag { display: inline-block; font-size: .8rem; font-weight: 700; padding: .1rem .5rem; border-radius: 999px;
                background: #dcfce7; color: #166534; }
 .g-card.visitor .tag { background: #fef3c7; color: #92400e; }
-.g-card .call { grid-row: span 3; width: 4.4rem; height: 4.4rem; border-radius: 50%; background: #16a34a; color: #fff;
-                font-size: 2rem; display: flex; align-items: center; justify-content: center; text-decoration: none;
-                box-shadow: 0 4px 0 #166534; }
+.g-card.res { grid-template-columns: 1fr; }
+.g-card .call { margin-top: .4rem; padding: .7rem 1rem; border-radius: 14px; background: #16a34a; color: #fff;
+                font-size: 1.8rem; display: flex; align-items: center; justify-content: center; gap: .6rem;
+                text-decoration: none; box-shadow: 0 4px 0 #166534; }
+.g-card .call span { font: 800 1.7rem ui-monospace, monospace; letter-spacing: .04em; }
 .g-card .thumb { width: 6rem; height: 4.4rem; border-radius: 10px; object-fit: cover; background: #e2e8f0; }
 .g-none { background: #fee2e2; border-radius: 18px; padding: 1.4rem; text-align: center; color: #991b1b; }
 .g-none .x { font-size: 4rem; line-height: 1; }

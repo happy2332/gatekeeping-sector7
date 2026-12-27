@@ -52,11 +52,11 @@
 
   function card(r) {
     if (r.kind === 'resident') {
-      return `<div class="g-card">
+      return `<div class="g-card res">
         <div class="house">🏠 ${esc(r.house)} ${r.floor ? `<small>${esc(r.floor)}</small>` : ''}</div>
-        ${r.phone ? `<a class="call" href="tel:${esc(r.phone)}" aria-label="Call">📞</a>` : '<span style="grid-row:span 3"></span>'}
         <div class="who">${esc(r.name)}</div>
         <div><span class="tag">✓ Resident</span> <span class="plate">${esc(r.plate)}</span></div>
+        ${r.phone ? `<a class="call" href="tel:${esc(r.phone)}">📞 <span>${esc(r.phone)}</span></a>` : ''}
       </div>`;
     }
     return `<div class="g-card visitor">
