@@ -126,8 +126,8 @@ check("resident: GET /inside redirects (admin-only)",
       status in (301, 302) and "/login" in (loc or ""))
 # The search landing page exists
 status, body, _ = get("/")
-check("resident: search landing has 'Find a vehicle' heading",
-      "Find a vehicle" in body)
+check("resident: search landing has 'Find' heading",
+      "<h1>Find</h1>" in body)
 # Resident cannot post log
 status, _, _ = post("/api/log",
     json_body={"plate": "ZZZ", "direction": "in", "kind": "visitor", "house_number": "101"})

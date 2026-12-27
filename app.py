@@ -466,8 +466,21 @@ def index():
     partial_matches = []
     not_found = False
     too_short = False
+    house_q = None
+    house_owners = []
 
-    if q_norm:
+    if re.fullmatch(r"\d{3}", q_norm):
+        # 3 digits = a house number (car searches need at least 4 digits).
+        house_q = q_norm
+        for h in db.execute(
+                "SELECT id, number, floor, owner_name, phone, phone_masked FROM houses WHERE number = ? "
+                "ORDER BY CASE LOWER(COALESCE(floor, '')) WHEN 'ground' THEN 1 WHEN 'first' THEN 2 "
+                "WHEN 'second' THEN 3 WHEN 'third' THEN 4 WHEN 'fourth' THEN 5 ELSE 0 END, id",
+                (house_q,)):
+            plates = [r["plate"] for r in db.execute(
+                "SELECT plate FROM vehicles WHERE house_id = ? ORDER BY plate", (h["id"],))]
+            house_owners.append({**dict(h), "plates": plates})
+    elif q_norm:
         # 1) Exact match in registered (resident) vehicles.
         found = db.execute(
             """
@@ -575,6 +588,7 @@ def index():
         "search_landing.html",
         q=q_raw, found=found, partial_matches=partial_matches, not_found=not_found,
         too_short=too_short, min_digits=FIND_PARTIAL_MIN_DIGITS,
+        house_q=house_q, house_owners=house_owners,
     )
 
 
@@ -764,10 +778,26 @@ def guard_find():
 @guard_required
 def api_guard_find():
     """Cars whose number ends in the guard's 4 digits: residents first, then visitors' last entry."""
+    db = get_db()
+    house = request.args.get("house", "")
+    if house:
+        # 3-digit house number → every owner of that house (one card per floor), with their cars.
+        if not re.fullmatch(r"\d{3}", house):
+            return jsonify({"error": "3 digits"}), 400
+        out = []
+        for h in db.execute(
+                "SELECT id, number, floor, owner_name, phone FROM houses WHERE number = ? "
+                "ORDER BY CASE LOWER(COALESCE(floor, '')) WHEN 'ground' THEN 1 WHEN 'first' THEN 2 "
+                "WHEN 'second' THEN 3 WHEN 'third' THEN 4 WHEN 'fourth' THEN 5 ELSE 0 END, id", (house,)):
+            plates = [r["plate"] for r in db.execute(
+                "SELECT plate FROM vehicles WHERE house_id = ? ORDER BY plate", (h["id"],))]
+            out.append({"kind": "resident", "plate": " · ".join(plates), "house": h["number"],
+                        "floor": FLOOR_LABELS.get(h["floor"], h["floor"]) if h["floor"] else "",
+                        "name": h["owner_name"] or "", "phone": h["phone"] or ""})
+        return jsonify(out)
     last4 = request.args.get("last4", "")
     if not re.fullmatch(r"\d{4}", last4):
         return jsonify({"error": "4 digits"}), 400
-    db = get_db()
     out = []
     for r in db.execute(
             "SELECT v.plate, h.number, h.floor, h.owner_name, h.phone FROM vehicles v "

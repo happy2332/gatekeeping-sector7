@@ -1,19 +1,46 @@
 {% extends "base.html" %}
-{% block title %}Find a vehicle{% endblock %}
+{% block title %}Find{% endblock %}
 {% block content %}
 <section class="card">
-  <h1>Find a vehicle</h1>
+  <h1>Find</h1>
   <p class="muted" style="margin:.2rem 0 .8rem">
-    Enter a vehicle number to see whose it is and which house.
+    Enter a vehicle number to see whose it is, or a house number (e.g. 633) to see its owners.
     Spaces and case don't matter.
   </p>
   <form method="get" class="row" style="margin:.4rem 0 .4rem" onsubmit="this.q.blur()">
-    <input name="q" value="{{ q or '' }}" placeholder="e.g. HR26FM8872"
+    <input name="q" value="{{ q or '' }}" placeholder="Car number or house number"
            autocomplete="off" autocapitalize="characters" enterkeyhint="search"{% if not q %} autofocus{% endif %} required>
     <button class="btn" style="flex:0 0 auto">Search</button>
     {% if q %}<a class="btn" style="flex:0 0 auto;background:#6b7280" href="{{ url_for('index') }}">Clear</a>{% endif %}
   </form>
 
+  {% if house_q %}
+    {% if house_owners %}
+      <h2 style="margin:.9rem 0 .4rem">🏠 House {{ house_q }} · {{ house_owners|length }} owner{{ '' if house_owners|length == 1 else 's' }}</h2>
+      {% for h in house_owners %}
+        <div class="card" style="margin-top:.5rem;background:#f0fdf4;border:1px solid #bbf7d0">
+          <div class="muted" style="font-size:.85rem;font-weight:600">
+            {{ (floor_labels.get(h.floor, h.floor) ~ ' floor') if h.floor else 'Owner' }}
+          </div>
+          <div style="font-size:1.15rem;font-weight:700;margin:.15rem 0">{{ h.owner_name or '—' }}</div>
+          <div>📞
+            {% if h.phone and phone_visible(h) %}
+              <a href="tel:{{ h.phone | replace(' ', '') }}">{{ h.phone | phone }}</a>
+            {% else %}<span class="muted">—</span>{% endif %}
+          </div>
+          <div style="margin-top:.3rem">🚗
+            {% for p in h.plates %}
+              <a href="{{ url_for('index') }}?q={{ p }}">{{ p }}</a>{{ ' · ' if not loop.last }}
+            {% else %}<span class="muted">no car registered</span>{% endfor %}
+          </div>
+        </div>
+      {% endfor %}
+    {% else %}
+      <div class="card" style="margin-top:.8rem;background:#fef2f2;border:1px solid #fecaca">
+        <p style="margin:0;color:#991b1b">No house <strong>{{ house_q }}</strong> found.</p>
+      </div>
+    {% endif %}
+  {% endif %}
   {% if found %}
     {% set inside = found.last_direction == 'in' %}
     <div class="card" style="margin-top:.8rem;background:#f0fdf4;border:1px solid #bbf7d0">
@@ -50,8 +77,8 @@
   {% if too_short %}
     <div class="card" style="margin-top:.8rem;background:#fffbeb;border:1px solid #fde68a">
       <p style="margin:0">
-        No vehicle with number "<strong>{{ q }}</strong>". To search part of a number,
-        type at least the last {{ min_digits }} digits, e.g. <strong>8872</strong>.
+        No vehicle with number "<strong>{{ q }}</strong>". Enter a house number (3 digits, e.g. <strong>633</strong>)
+        or at least the last {{ min_digits }} digits of the car, e.g. <strong>8872</strong>.
       </p>
     </div>
   {% elif partial_matches %}
