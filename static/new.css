@@ -45,10 +45,10 @@ a { color: #1d4ed8; }
 .n-card.visitor { border-left-color: #f59e0b; }
 .n-plate { display: inline-flex; align-items: baseline; gap: .35rem; background: #fde047; border: 3px solid #0f172a;
            border-radius: 10px; padding: .2rem .7rem; font: 700 1.35rem ui-monospace, Menlo, monospace; letter-spacing: .04em; }
-.n-plate b { font-size: 1.8rem; font-weight: 900; }
+.n-plate b { font-weight: 900; }
 .n-plate.white { background: #fff; }
 .n-plates { display: flex; flex-wrap: wrap; gap: .4rem; margin-top: .5rem; }
-.n-plates .n-plate { font-size: 1rem; padding: .1rem .5rem; } .n-plates .n-plate b { font-size: 1.2rem; }
+.n-plates .n-plate { font-size: 1rem; padding: .1rem .5rem; }
 .n-owner { margin: .55rem 0 .2rem; font-size: 1.3rem; font-weight: 800; }
 .n-owner .house { white-space: nowrap; color: #1e3a8a; }
 .n-sub { color: #475569; font-size: .95rem; }
@@ -60,6 +60,10 @@ a { color: #1d4ed8; }
 .n-btn .ico { font-size: 1.4rem; }
 .n-call { background: #16a34a; }
 .n-wa { background: #0d9488; }
+.wa-ico { width: 1.5rem; height: 1.5rem; flex: 0 0 auto; }
+.n-none .n-btn + .n-btn { margin-top: .6rem; }
+.n-shot { margin-top: .8rem; } .n-shot img { width: 100%; max-height: 16rem; object-fit: contain; border-radius: 12px; background: #e2e8f0; }
+.n-shot .cap { font-size: .95rem; color: #334155; margin: .4rem 0 .6rem; text-align: left; }
 .n-blue { background: #1d4ed8; }
 .n-red { background: #dc2626; }
 .n-grey { background: #64748b; }
@@ -102,7 +106,7 @@ a { color: #1d4ed8; }
 .n-veh { display: flex; align-items: center; gap: .7rem; background: #fff; border-radius: 16px; padding: .7rem .8rem;
          box-shadow: 0 1px 3px rgba(15,23,42,.12); margin-bottom: .6rem; }
 .n-veh .ico { font-size: 1.8rem; }
-.n-veh .n-plate { font-size: 1.1rem; } .n-veh .n-plate b { font-size: 1.35rem; }
+.n-veh .n-plate { font-size: 1.1rem; }
 .n-veh form { margin-left: auto; }
 .n-trash { border: 0; background: #fee2e2; color: #dc2626; border-radius: 12px; width: 3.2rem; height: 3.2rem;
            font-size: 1.5rem; cursor: pointer; }
