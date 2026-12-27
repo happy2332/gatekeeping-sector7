@@ -453,6 +453,7 @@ def record(board, audio, base, raw_dir, headed):
           ob.observe(document, {childList: true, subtree: true});
         })();""" % (vp["width"], vp["width"]))
         page = ctx.new_page()
+        page.on("dialog", lambda dlg: dlg.accept())   # "Remove …?" confirms: answer OK
         t0 = time.monotonic()  # the recording starts with the page; frames up to `trim` are cut
         if board.get("login") in ("guard", "admin"):   # signed in off camera (inside the cut)
             page.goto(base + ("/admin/login" if board["login"] == "admin" else "/g/login"))

@@ -1,0 +1,137 @@
+# Resident tutorial 2 (new design) — create your profile (SMS code → PIN), add / remove
+# a vehicle, edit details, log out and log in again.
+# Script for ElevenLabs: tutorial/narration/video6_resident_profile.txt (local only, not in git).
+# Recorded on a throwaway local server with made-up data; the SMS is simulated on screen.
+# No voice yet:  .venv/bin/python make_video.py storyboards/resident_profile.yaml --silent
+# With voice:    put 01.mp3 … in audio/resident_profile/, then add --restitch (no --silent)
+
+title: "Gatekeeper — अपना प्रोफ़ाइल बनाएँ"
+output: resident_profile
+audio_dir: audio/resident_profile   # ElevenLabs clips 01..NN.mp3, one per spoken step
+viewport: {width: 390, height: 844}
+start_url: /
+init_script: "try { localStorage.setItem('gk_install_seen', '1'); } catch (e) {}"
+
+fixtures:
+  reserved_last4: ["4455", "7788"]
+
+steps:
+  # 01
+  - say: "इस वीडियो में हम देखेंगे कि अपना प्रोफ़ाइल कैसे बनाएँ, और अपनी गाड़ी कैसे जोड़ें।"
+    do:
+      - wait: 1.0
+
+  # 02
+  - say: "सबसे नीचे, My Profile बटन दबाइए।"
+    do:
+      - highlight: ".n-foot a.profile"
+      - wait: 1.4
+      - click: ".n-foot a.profile"
+
+  # 03
+  - say: "पहली बार आ रहे हैं, तो यह बटन दबाइए। इससे आपका PIN बनेगा।"
+    do:
+      - highlight: "a[href='/me/get-pin']"
+      - wait: 2.2
+      - click: "a[href='/me/get-pin']"
+
+  # 04
+  - say: "अपना मोबाइल नंबर लिखिए, और कोड भेजें बटन दबाइए।"
+    do:
+      - type: ["input[name=phone]", "9810000555"]
+      - click: "button[value=send]"
+
+  # 05
+  - say: "आपके फ़ोन पर SMS से छह अंकों का कोड आएगा।"
+    do:
+      - sms: 3.5
+
+  # 06
+  - say: "वह कोड यहाँ लिखिए, और आगे बटन दबाइए।"
+    do:
+      - type: ["input[name=code]", "{code}"]
+      - click: "button[value=verify]"
+
+  # 07
+  - say: "अब अपना चार अंकों का PIN चुनिए। ऐसा PIN, जो आपको याद रहे। इसे किसी को न बताएँ।"
+    do:
+      - type: ["input[name=pin]", "4826"]
+
+  # 08
+  - say: "वही PIN दोबारा लिखिए, और Save दबाइए।"
+    do:
+      - type: ["input[name=pin2]", "4826"]
+      - click: "button.n-call"
+
+  # 09
+  - say: "अब अपना नाम, मकान नंबर, और फ़्लोर भरिए।"
+    do:
+      - type: ["input[name=owner_name]", "Kavita Sharma"]
+      - type: ["input[name=number]", "518"]
+      - click: "label[for=fl-second]"
+
+  # 10
+  - say: "फिर अपनी गाड़ी का नंबर लिखिए, और Save दबाइए।"
+    do:
+      - type: ["input[name=plate]", "HR26KS4455"]
+      - click: "form[action='/me/setup'] button"
+
+  # 11
+  - say: "आपका प्रोफ़ाइल बन गया। ऊपर आपका नाम और मकान नंबर है, और नीचे आपकी गाड़ियाँ।"
+    do:
+      - highlight: ".n-me-head"
+      - wait: 2.6
+      - highlight: ".n-veh"
+
+  # 12
+  - say: "दूसरी गाड़ी जोड़नी हो, तो Add New Vehicle दबाइए।"
+    do:
+      - highlight: "#addBtn"
+      - wait: 1.6
+      - click: "#addBtn"
+
+  # 13
+  - say: "गाड़ी का नंबर लिखिए, और Save दबाइए।"
+    do:
+      - type: ["#addPlate", "DL8CS7788"]
+      - click: "#addForm button.n-call"
+
+  # 14
+  - say: "कोई गाड़ी हटानी हो, तो उसके आगे वाला लाल बटन दबाइए, और OK कीजिए।"
+    do:
+      - highlight: "button[aria-label='Remove DL8CS7788']"
+      - wait: 2.4
+      - click: "button[aria-label='Remove DL8CS7788']"
+
+  # 15
+  - say: "नाम या मकान नंबर बदलना हो, तो Edit बटन दबाइए।"
+    do:
+      - highlight: "a[href*='edit=1']"
+      - wait: 1.6
+      - click: "a[href*='edit=1']"
+
+  # 16
+  - say: "जो बदलना है, बदलिए, और Save दबाइए।"
+    do:
+      - type: ["form[action='/me/details'] input[name=owner_name]", "Kavita Sharma Gupta"]
+      - click: "form[action='/me/details'] button.n-call"
+
+  # 17
+  - say: "PIN बदलना हो, तो Change PIN दबाइए।"
+    do:
+      - scroll: "a[href='/me/change-pin']"
+      - highlight: "a[href='/me/change-pin']"
+
+  # 18
+  - say: "Logout करने के बाद, अगली बार बस फ़ोन नंबर और PIN से लॉगिन कीजिए।"
+    do:
+      - click: "form[action='/me/logout'] button"
+      - click: ".n-foot a.profile"
+      - type: ["input[name=phone]", "9810000555"]
+      - type: ["input[name=pin]", "4826"]
+      - click: "button.n-blue"
+
+  # 19
+  - say: "बस इतना ही! अब पड़ोसी आपकी गाड़ी के बारे में, आपसे सीधे संपर्क कर सकते हैं।"
+    do:
+      - highlight: ".n-veh"
