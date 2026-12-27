@@ -13,8 +13,9 @@ from datetime import datetime, timedelta, timezone
 from functools import wraps
 from flask import (
     Flask, Response, g, render_template, request, redirect, session,
-    url_for, jsonify, flash,
+    url_for, jsonify, flash, send_file, abort,
 )
+import base64
 from werkzeug.security import check_password_hash, generate_password_hash
 
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -31,10 +32,20 @@ def now_ist():
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.environ.get("GK_DB") or os.path.join(APP_DIR, "gatekeeping.db")
+# Number-plate photos from the gate. Next to the DB (on the Fly volume), never under static/.
+PHOTOS_DIR = os.environ.get("GK_PHOTOS_DIR") or os.path.join(os.path.dirname(os.path.abspath(DB_PATH)), "photos")
+PHOTO_KEEP_DAYS = 30
+PHOTO_MAX_BYTES = 6 * 1024 * 1024      # the gate page shrinks photos to ~150 KB first
+# Gemini reads the plate. Free tier (per the user's AI Studio page, 2026-12-27):
+# 3.5 Flash-Lite 500/day + 15/min, 3.8 Flash 20/day as a backup. Unset key = no reading.
+GEMINI_API_KEY = os.environ.get("GK_GEMINI_API_KEY", "")
+GEMINI_URL = os.environ.get("GK_GEMINI_URL", "https://generativelanguage.googleapis.com/v1beta")
+GEMINI_MODELS = ("gemini-3.5-flash-lite", "gemini-3.8-flash")
 os.makedirs(os.path.dirname(os.path.abspath(DB_PATH)), exist_ok=True)
 
 app = Flask(__name__)
 app.secret_key = os.environ.get("GK_SECRET") or secrets.token_hex(16)
+app.config["MAX_CONTENT_LENGTH"] = PHOTO_MAX_BYTES + 64 * 1024
 ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "admin")
 GUARD_PASSWORD = os.environ.get("GUARD_PASSWORD", "guard")
 
@@ -167,7 +178,7 @@ def admin_required(view):
 
 
 CSP = ("default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
-       "img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; "
+       "img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; "
        "form-action 'self'; object-src 'none'")
 
 
@@ -426,6 +437,11 @@ def init_db():
     cols = {row[1] for row in db.execute("PRAGMA table_info(movements)").fetchall()}
     if "visitor_house" not in cols:
         db.execute("ALTER TABLE movements ADD COLUMN visitor_house TEXT")
+    # photo: file name under PHOTOS_DIR (NULL once deleted after PHOTO_KEEP_DAYS).
+    # plate_read: 1 = read from the photo, 0 = photo but number not read, NULL = typed.
+    for col in ("photo TEXT", "plate_read INTEGER"):
+        if col.split()[0] not in cols:
+            db.execute(f"ALTER TABLE movements ADD COLUMN {col}")
     db.commit()
     db.close()
 
@@ -895,7 +911,7 @@ def api_recent_movements():
     db = get_db()
     rows = db.execute(
         """
-        SELECT m.id, m.plate, m.kind, m.direction, m.ts,
+        SELECT m.id, m.plate, m.kind, m.direction, m.ts, m.photo, m.plate_read,
                h.number AS house_number, h.floor AS house_floor,
                m.visitor_house AS unregistered_house
         FROM movements m
@@ -925,10 +941,152 @@ def api_recent_movements():
             "kind": r["kind"],
             "direction": r["direction"],
             "host": host,
+            "photo": url_for("movement_photo", movement_id=r["id"]) if r["photo"] else None,
+            "read": r["plate_read"] != 0,
             "time": ts_dt.strftime("%I:%M %p").lstrip("0") if ts_dt else "",
             "date": ts_dt.strftime("%d %b") if ts_dt else "",
         })
     return jsonify(out)
+
+
+def _image_type(data):
+    """MIME type from the file's first bytes; None if it isn't a photo we accept."""
+    if data[:3] == b"\xff\xd8\xff":
+        return "image/jpeg"
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return "image/png"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    if data[4:12] in (b"ftypheic", b"ftypheix", b"ftypmif1", b"ftypheif"):
+        return "image/heic"
+    return None
+
+
+PLATE_PROMPT = (
+    "This photo was taken at a housing society gate in India and should show a vehicle's "
+    "number plate. Reply with only the registration number, letters and digits, no spaces "
+    "(for example HR26FM8872). If you cannot clearly read a number plate, reply NONE."
+)
+
+
+def _read_plate(data, mime):
+    """Ask Gemini for the plate. Returns the plate (A-Z/0-9 only) or None.
+    The reply is untrusted: only letters and digits are kept."""
+    if not GEMINI_API_KEY:
+        return None
+    body = json.dumps({
+        "contents": [{"parts": [
+            {"inline_data": {"mime_type": mime, "data": base64.b64encode(data).decode()}},
+            {"text": PLATE_PROMPT},
+        ]}],
+        "generationConfig": {"temperature": 0, "maxOutputTokens": 256},
+    }).encode()
+    for model in GEMINI_MODELS:
+        req = urllib.request.Request(f"{GEMINI_URL}/models/{model}:generateContent", data=body, method="POST",
+                                     headers={"Content-Type": "application/json", "x-goog-api-key": GEMINI_API_KEY})
+        try:
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                reply = json.loads(resp.read().decode())
+        except Exception as e:   # quota (429), outage, timeout: try the next model
+            app.logger.warning("plate reader %s failed: %s", model, getattr(e, "code", e))
+            continue
+        text = "".join(part.get("text", "") for cand in reply.get("candidates", [])[:1]
+                       for part in cand.get("content", {}).get("parts", []))
+        plate = normalise_plate(text)
+        if plate == "NONE" or not (4 <= len(plate) <= 12) or not re.search(r"\d", plate):
+            return None
+        return plate
+    return None
+
+
+def _delete_old_photos(db):
+    cutoff = _ts_plus(days=-PHOTO_KEEP_DAYS)
+    for r in db.execute("SELECT id, photo FROM movements WHERE photo IS NOT NULL AND ts < ?", (cutoff,)).fetchall():
+        try:
+            os.remove(os.path.join(PHOTOS_DIR, r["photo"]))
+        except FileNotFoundError:
+            pass
+        db.execute("UPDATE movements SET photo = NULL WHERE id = ?", (r["id"],))
+
+
+@app.post("/api/checkin-photo")
+@guard_required
+def api_checkin_photo():
+    """Gate visitor check-in: photo of the number plate + house number. Nothing else."""
+    number = validate_house_number(request.form.get("house_number", ""))
+    if number is None:
+        return jsonify({"error": f"Enter the house number ({HOUSE_NUMBER_MIN}–{HOUSE_NUMBER_MAX})"}), 400
+    f = request.files.get("photo")
+    data = f.read(PHOTO_MAX_BYTES + 1) if f else b""
+    if not data:
+        return jsonify({"error": "Take a photo of the number plate first"}), 400
+    if len(data) > PHOTO_MAX_BYTES:
+        return jsonify({"error": "That photo is too big. Take it again."}), 400
+    mime = _image_type(data)
+    if not mime:
+        return jsonify({"error": "That isn't a photo. Take a photo of the number plate."}), 400
+
+    plate = _read_plate(data, mime)
+    db = get_db()
+    now = now_ist_str()
+    if plate:
+        last = db.execute("SELECT ts FROM movements WHERE plate = ? AND ts >= ? ORDER BY id DESC LIMIT 1",
+                          (plate, _ts_plus(minutes=-CHECKIN_REPEAT_MINUTES))).fetchone()
+        if last:
+            at = _parse_ts(last["ts"]).strftime("%I:%M %p").lstrip("0")
+            return jsonify({"error": f"{plate} was already checked in at {at}"}), 409
+
+    ext = {"image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "image/heic": "heic"}[mime]
+    sub = now[:7]                                    # YYYY-MM
+    os.makedirs(os.path.join(PHOTOS_DIR, sub), exist_ok=True)
+    name = f"{sub}/{now[:10]}-{secrets.token_hex(8)}.{ext}"
+    with open(os.path.join(PHOTOS_DIR, name), "wb") as out:
+        out.write(data)
+
+    # A resident car without a sticker: link it to the owner's house.
+    veh = db.execute("SELECT id, house_id FROM vehicles WHERE UPPER(plate) = ?", (plate,)).fetchone() if plate else None
+    kind = "resident" if veh else "visitor"
+    cur = db.execute(
+        "INSERT INTO movements (house_id, vehicle_id, plate, kind, direction, visitor_house, photo, plate_read, ts) "
+        "VALUES (?, ?, ?, ?, 'in', ?, ?, ?, ?)",
+        (veh["house_id"] if veh else None, veh["id"] if veh else None, plate or "", kind,
+         None if veh else str(number), name, 1 if plate else 0, now))
+    _delete_old_photos(db)
+    db.commit()
+    return jsonify({"id": cur.lastrowid, "plate": plate or "", "read": bool(plate), "house": number, "kind": kind})
+
+
+@app.get("/movements/<int:movement_id>/photo")
+@guard_required
+def movement_photo(movement_id):
+    row = get_db().execute("SELECT photo FROM movements WHERE id = ?", (movement_id,)).fetchone()
+    if not row or not row["photo"]:
+        abort(404)
+    path = os.path.join(PHOTOS_DIR, row["photo"])
+    if not os.path.isfile(path):
+        abort(404)
+    resp = send_file(path, mimetype=_image_type(open(path, "rb").read(16)) or "application/octet-stream")
+    resp.headers["Cache-Control"] = "private, max-age=86400"
+    return resp
+
+
+@app.post("/admin/movements/<int:movement_id>/plate")
+@admin_required
+def admin_fix_plate(movement_id):
+    plate = normalise_plate(request.form.get("plate", ""))
+    if not plate:
+        flash("Type the vehicle number", "error")
+    else:
+        db = get_db()
+        veh = db.execute("SELECT id, house_id FROM vehicles WHERE UPPER(plate) = ?", (plate,)).fetchone()
+        if veh:
+            db.execute("UPDATE movements SET plate = ?, plate_read = NULL, kind = 'resident', house_id = ?, "
+                       "vehicle_id = ? WHERE id = ?", (plate, veh["house_id"], veh["id"], movement_id))
+        else:
+            db.execute("UPDATE movements SET plate = ?, plate_read = NULL WHERE id = ?", (plate, movement_id))
+        db.commit()
+        flash(f"Saved {plate}", "ok")
+    return redirect(request.referrer if (request.referrer or "").startswith(request.host_url) else url_for("log_view"))
 
 
 @app.post("/api/log")
@@ -1055,7 +1213,7 @@ def log_view():
     db = get_db()
     q = request.args.get("q", "").strip()
     kind_filter = request.args.get("kind", "").strip().lower()
-    if kind_filter not in ("resident", "visitor"):
+    if kind_filter not in ("resident", "visitor", "unread"):
         kind_filter = ""
     # Period: opens on today; a search with no period picked looks at everything.
     period = request.args.get("period", "").strip().lower()
@@ -1077,7 +1235,9 @@ def log_view():
             " OR UPPER(m.visitor_house) LIKE ?)"
         )
         params += [plate_like(q), like, like, like, like]
-    if kind_filter:
+    if kind_filter == "unread":
+        clauses.append("m.plate_read = 0")
+    elif kind_filter:
         clauses.append("m.kind = ?")
         params.append(kind_filter)
     where = ("WHERE " + " AND ".join(clauses)) if clauses else ""

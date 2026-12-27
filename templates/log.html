@@ -28,6 +28,7 @@
     <a href="{{ qs(per=period) }}" class="{{ 'active' if not kind_filter else '' }}">All</a>
     <a href="{{ qs(kind='resident', per=period) }}" class="{{ 'active' if kind_filter == 'resident' else '' }}">Resident</a>
     <a href="{{ qs(kind='visitor',  per=period) }}" class="{{ 'active' if kind_filter == 'visitor'  else '' }}">Visitor</a>
+    <a href="{{ qs(kind='unread', per=period) }}" class="{{ 'active' if kind_filter == 'unread' else '' }}">Number not read</a>
   </div>
   <div class="table-wrap">
   <table class="data sortable">
@@ -43,7 +44,16 @@
         <tr>
           <td data-label="Date" class="muted" data-sort-value="{{ r.ts }}">{{ r.ts | as_date }}</td>
           <td data-label="Time" class="muted" data-sort-value="{{ r.ts }}">{{ r.ts | as_time12 }}</td>
-          <td data-label="Vehicle"><strong>{{ r.plate }}</strong></td>
+          <td data-label="Vehicle">
+            {% if r.plate %}<strong>{{ r.plate }}</strong>{% else %}<span class="badge" style="background:#fef3c7;color:#92400e">Not read</span>{% endif %}
+            {% if r.photo %}<a href="{{ url_for('movement_photo', movement_id=r.id) }}" target="_blank" rel="noopener" title="Photo">📷</a>{% endif %}
+            {% if is_admin and r.plate_read == 0 %}
+              <form method="post" action="{{ url_for('admin_fix_plate', movement_id=r.id) }}" class="row" style="margin-top:.3rem;gap:.3rem">
+                <input name="plate" placeholder="Type number from photo" autocapitalize="characters" style="min-width:9rem" required>
+                <button class="btn" style="flex:0 0 auto">Save</button>
+              </form>
+            {% endif %}
+          </td>
           <td data-label="Type"><span class="badge badge--{{ r.kind }}">{{ r.kind }}</span></td>
           <td data-label="House">
             {%- if r.house_id -%}

@@ -99,7 +99,9 @@ section("GATE — page renders")
 status, body, _ = get("/gate")
 check("/gate returns 200", status == 200)
 check("/gate has vehicle search box", 'id="vehicleSearch"' in body)
-check("/gate has visitor section", 'id="visitorSection"' in body)
+check("/gate has photo check-in for visitors", 'id="photoInput"' in body and 'capture="environment"' in body)
+check("/gate visitor form is just photo + house number", 'id="houseInput"' in body and 'id="visitorPhone"' not in body
+      and 'id="visitorPlate"' not in body)
 check("/gate references search API", "/api/vehicles/search" in body)
 
 
@@ -233,11 +235,9 @@ status, body, _ = post("/api/log", json_body={
     "phone": "9988776604"})
 check("bad floor value → 400", status == 400, body)
 _, body, _ = get("/gate")
-form = body.split('id="visitorForm"')[1].split("</form>")[0]
-check("gate form: no owner-name field", 'name="owner_name"' not in form and "Owner name" not in form)
-check("gate form: house, phone, vehicle red-asterisked; floor not", form.count('class="req"') == 3
-      and 'Floor</span>' in form)
-check("gate form: floor not required", re.search(r'<select id="visitorFloor" name="floor">', form) is not None)
+form = body.split('id="photoForm"')[1].split("</form>")[0]
+check("gate form: photo + house red-asterisked, nothing else", form.count('class="req"') == 2
+      and 'name="owner_name"' not in form and 'type="tel"' not in form)
 
 
 # -----------------------------------------------------------------
