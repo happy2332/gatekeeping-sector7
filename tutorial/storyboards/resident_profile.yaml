@@ -36,18 +36,18 @@ steps:
       - click: "a[href='/me/get-pin']"
 
   # 04
-  - say: "अपना मोबाइल नंबर लिखिए, और कोड भेजें बटन दबाइए।"
+  - say: "अपना मोबाइल नंबर लिखिए, और send me a code बटन दबाइए।"
     do:
       - type: ["input[name=phone]", "9810000555"]
       - click: "button[value=send]"
 
   # 05
-  - say: "आपके फ़ोन पर SMS से छह अंकों का कोड आएगा।"
+  - say: "आपके फ़ोन पर message से छह अंकों का कोड आएगा।"
     do:
       - sms: 3.5
 
   # 06
-  - say: "वह कोड यहाँ लिखिए, और आगे बटन दबाइए।"
+  - say: "वह कोड यहाँ लिखिए, और continue बटन दबाइए।"
     do:
       - type: ["input[name=code]", "{code}"]
       - click: "button[value=verify]"
@@ -97,7 +97,7 @@ steps:
       - click: "#addForm button.n-call"
 
   # 14
-  - say: "कोई गाड़ी हटानी हो, तो उसके आगे वाला लाल बटन दबाइए, और OK कीजिए।"
+  - say: "कोई गाड़ी हटानी हो, तो उसके आगे वाला डस्टबिन बटन दबाइए, और OK कीजिए।"
     do:
       - highlight: "button[aria-label='Remove DL8CS7788']"
       - wait: 2.4
