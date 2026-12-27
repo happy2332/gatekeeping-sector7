@@ -35,6 +35,7 @@ DB_PATH = os.environ.get("GK_DB") or os.path.join(APP_DIR, "gatekeeping.db")
 # Number-plate photos from the gate. Next to the DB (on the Fly volume), never under static/.
 PHOTOS_DIR = os.environ.get("GK_PHOTOS_DIR") or os.path.join(os.path.dirname(os.path.abspath(DB_PATH)), "photos")
 PHOTO_KEEP_DAYS = 30
+VISITOR_KEEP_DAYS = 90                 # visitor gate entries are deleted after this; resident data stays
 PHOTO_MAX_BYTES = 6 * 1024 * 1024      # the gate page shrinks photos to ~150 KB first
 # Gemini reads the plate. Free tier (per the user's AI Studio page, 2026-12-27):
 # 3.5 Flash-Lite 500/day + 15/min, 3.8 Flash 20/day as a backup. Unset key = no reading.
@@ -999,7 +1000,20 @@ def _read_plate(data, mime):
     return None
 
 
+def _delete_old_visitor_entries(db):
+    """Visitor gate entries older than VISITOR_KEEP_DAYS go (with any photo left)."""
+    cutoff = _ts_plus(days=-VISITOR_KEEP_DAYS)
+    for r in db.execute("SELECT photo FROM movements WHERE kind = 'visitor' AND ts < ? AND photo IS NOT NULL",
+                        (cutoff,)).fetchall():
+        try:
+            os.remove(os.path.join(PHOTOS_DIR, r["photo"]))
+        except FileNotFoundError:
+            pass
+    db.execute("DELETE FROM movements WHERE kind = 'visitor' AND ts < ?", (cutoff,))
+
+
 def _delete_old_photos(db):
+    _delete_old_visitor_entries(db)
     cutoff = _ts_plus(days=-PHOTO_KEEP_DAYS)
     for r in db.execute("SELECT id, photo FROM movements WHERE photo IS NOT NULL AND ts < ?", (cutoff,)).fetchall():
         try:
@@ -1882,6 +1896,8 @@ def admin_logout_redirect():
 @admin_required
 def admin():
     db = get_db()
+    _delete_old_photos(db)      # also runs on every gate check-in; this covers quiet days
+    db.commit()
     stats = {
         "houses": db.execute("SELECT COUNT(*) c FROM houses").fetchone()["c"],
         "vehicles": db.execute("SELECT COUNT(*) c FROM vehicles").fetchone()["c"],

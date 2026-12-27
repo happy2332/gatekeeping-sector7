@@ -253,5 +253,17 @@ upload(guard, jpeg("HR26NE7777"), "645", last4="7777")
 check("31-day-old photo file removed", not os.path.exists(os.path.join(PHOTOS, old)))
 check("…and unlinked from its entry", db_exec("SELECT photo FROM movements WHERE plate = 'OLD1'")[0][0] is None)
 
+section("VISITOR ENTRIES DELETED AFTER 90 DAYS")
+db_exec("INSERT INTO movements (plate, kind, direction, ts) VALUES ('OLDV91', 'visitor', 'in', datetime('now', '+330 minutes', '-91 days'))")
+db_exec("INSERT INTO movements (plate, kind, direction, ts) VALUES ('OLDV89', 'visitor', 'in', datetime('now', '+330 minutes', '-89 days'))")
+db_exec("INSERT INTO movements (plate, kind, direction, ts) VALUES ('OLDR91', 'resident', 'in', datetime('now', '+330 minutes', '-91 days'))")
+admin.get("/admin")
+left = {r[0] for r in db_exec("SELECT plate FROM movements WHERE plate LIKE 'OLD%'")}
+check("91-day-old visitor entry deleted", "OLDV91" not in left, left)
+check("89-day-old visitor entry kept", "OLDV89" in left, left)
+check("old resident entry kept", "OLDR91" in left, left)
+_, body, _, _ = admin.get("/admin")
+check("admin page says what is kept", "Visitor entries: 90 days" in body)
+
 print(f"\n=================== {PASS} passed, {FAIL} failed ===================")
 sys.exit(1 if FAIL else 0)
