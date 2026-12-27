@@ -1,0 +1,50 @@
+/* Guard app (/g): big, colourful, almost no text. */
+html, body { margin: 0; height: 100%; background: #0f172a; font-family: system-ui, sans-serif; }
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+.g-wrap { max-width: 720px; margin: 0 auto; min-height: 100dvh; display: flex; flex-direction: column; }
+.g-home { flex: 1; display: grid; grid-template-rows: 1fr 1fr; gap: 10px; padding: 10px; }
+.g-tile { display: flex; flex-direction: column; align-items: center; justify-content: center; border-radius: 26px;
+          text-decoration: none; color: #fff; box-shadow: 0 6px 0 rgba(0,0,0,.25); user-select: none; }
+.g-tile:active { transform: translateY(4px); box-shadow: 0 2px 0 rgba(0,0,0,.25); }
+.g-tile .ico { font-size: 5.5rem; line-height: 1; }
+.g-tile .hi { font-size: 2.4rem; font-weight: 800; margin-top: .4rem; }
+.g-tile .en { font-size: 1rem; opacity: .85; }
+.g-blue { background: linear-gradient(160deg, #3b82f6, #1d4ed8); }
+.g-green { background: linear-gradient(160deg, #22c55e, #15803d); }
+.g-out { color: #475569; font-size: .75rem; text-align: center; padding: .3rem 0 .6rem; user-select: none; }
+.g-out button { background: #dc2626; color: #fff; border: 0; border-radius: 10px; padding: .6rem 1.2rem; font-size: 1rem; }
+/* top bar with home button */
+.g-top { display: flex; align-items: center; gap: .6rem; padding: .6rem; background: #1e293b; }
+.g-homebtn { width: 3.6rem; height: 3.6rem; border-radius: 50%; background: #475569; color: #fff; font-size: 1.9rem;
+             display: flex; align-items: center; justify-content: center; text-decoration: none; flex: 0 0 auto; }
+.g-boxes { flex: 1; display: flex; justify-content: center; align-items: center; gap: .4rem; }
+.g-boxes .car { font-size: 2rem; margin-right: .2rem; }
+.g-box { width: 3.2rem; height: 3.8rem; border-radius: 10px; background: #fff; border: 3px solid #93c5fd;
+         font: 800 2.2rem/3.4rem ui-monospace, monospace; text-align: center; color: #0f172a; }
+.g-box.next { border-color: #2563eb; box-shadow: 0 0 0 3px #60a5fa; }
+.g-pad { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; padding: 10px; flex: 1; align-content: center; }
+.g-pad button { font: 800 2.4rem system-ui; padding: .7rem 0; border-radius: 16px; border: 0; background: #e2e8f0;
+                color: #0f172a; box-shadow: 0 4px 0 #94a3b8; }
+.g-pad button:active { transform: translateY(3px); box-shadow: 0 1px 0 #94a3b8; }
+.g-pad .back { background: #fde68a; box-shadow: 0 4px 0 #d97706; }
+.g-results { padding: 10px; display: flex; flex-direction: column; gap: 10px; }
+.g-card { background: #fff; border-radius: 18px; padding: .8rem 1rem; display: grid; grid-template-columns: 1fr auto;
+          gap: .3rem .8rem; align-items: center; border-left: 12px solid #16a34a; }
+.g-card.visitor { border-left-color: #f59e0b; }
+.g-card .house { font: 800 2.6rem/1 system-ui; color: #0f172a; }
+.g-card .house small { font-size: 1rem; font-weight: 600; color: #475569; }
+.g-card .who { font-size: 1.15rem; font-weight: 600; color: #1e293b; }
+.g-card .plate { font: 700 1rem ui-monospace, monospace; color: #475569; letter-spacing: .05em; }
+.g-card .tag { display: inline-block; font-size: .8rem; font-weight: 700; padding: .1rem .5rem; border-radius: 999px;
+               background: #dcfce7; color: #166534; }
+.g-card.visitor .tag { background: #fef3c7; color: #92400e; }
+.g-card .call { grid-row: span 3; width: 4.4rem; height: 4.4rem; border-radius: 50%; background: #16a34a; color: #fff;
+                font-size: 2rem; display: flex; align-items: center; justify-content: center; text-decoration: none;
+                box-shadow: 0 4px 0 #166534; }
+.g-card .thumb { width: 6rem; height: 4.4rem; border-radius: 10px; object-fit: cover; background: #e2e8f0; }
+.g-none { background: #fee2e2; border-radius: 18px; padding: 1.4rem; text-align: center; color: #991b1b; }
+.g-none .x { font-size: 4rem; line-height: 1; }
+.g-none .num { font: 800 2.4rem ui-monospace, monospace; letter-spacing: .15em; }
+.g-again { margin: 4px 10px 14px; padding: 1rem; border: 0; border-radius: 16px; background: #3b82f6; color: #fff;
+           font: 800 1.6rem system-ui; box-shadow: 0 5px 0 #1d4ed8; }
+[hidden] { display: none !important; }

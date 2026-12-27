@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="hi">
+<head>
+  {% include "_guard_head.html" %}
+  <title>Gate</title>
+</head>
+<body>
+<div class="g-wrap">
+  <div class="g-home">
+    <a class="g-tile g-blue" href="{{ url_for('guard_find') }}">
+      <span class="ico">🚗🔍</span><span class="hi">गाड़ी खोजें</span><span class="en">Find</span>
+    </a>
+    <a class="g-tile g-green" href="{{ url_for('gate') }}">
+      <span class="ico">🚗📷</span><span class="hi">एंट्री</span><span class="en">Entry</span>
+    </a>
+  </div>
+  <!-- Hidden on purpose: press and hold for 2 seconds to show "log out". -->
+  <div class="g-out" id="out">·&nbsp;·&nbsp;·
+    <form method="post" action="{{ url_for('logout') }}" id="outForm" hidden><button>log out</button></form>
+  </div>
+</div>
+<script>
+  const out = document.getElementById('out'), form = document.getElementById('outForm');
+  let t = null;
+  const start = () => { t = setTimeout(() => { form.hidden = false; }, 2000); };
+  const stop = () => clearTimeout(t);
+  out.addEventListener('touchstart', start); out.addEventListener('mousedown', start);
+  ['touchend', 'touchcancel', 'mouseup', 'mouseleave'].forEach(e => out.addEventListener(e, stop));
+</script>
+</body>
+</html>

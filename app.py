@@ -747,6 +747,63 @@ def house_create():
     return redirect(role_home_url())
 
 
+# ---- Guard app: /g home (two big buttons) → blue Find, green Entry ----
+@app.route("/g")
+@guard_required
+def guard_home():
+    return render_template("guard_home.html")
+
+
+@app.route("/g/find")
+@guard_required
+def guard_find():
+    return render_template("guard_find.html")
+
+
+@app.get("/api/guard/find")
+@guard_required
+def api_guard_find():
+    """Cars whose number ends in the guard's 4 digits: residents first, then visitors' last entry."""
+    last4 = request.args.get("last4", "")
+    if not re.fullmatch(r"\d{4}", last4):
+        return jsonify({"error": "4 digits"}), 400
+    db = get_db()
+    out = []
+    for r in db.execute(
+            "SELECT v.plate, h.number, h.floor, h.owner_name, h.phone FROM vehicles v "
+            "JOIN houses h ON h.id = v.house_id WHERE UPPER(v.plate) LIKE ? ORDER BY v.plate LIMIT 10",
+            (f"%{last4}",)):
+        out.append({"kind": "resident", "plate": r["plate"], "house": r["number"],
+                    "floor": FLOOR_LABELS.get(r["floor"], r["floor"]) if r["floor"] else "",
+                    "name": r["owner_name"] or "", "phone": r["phone"] or ""})
+    seen = {o["plate"] for o in out}
+    for r in db.execute(
+            "SELECT m.id, m.plate, m.ts, m.photo, COALESCE(h.number, m.visitor_house) AS house "
+            "FROM movements m LEFT JOIN houses h ON h.id = m.house_id "
+            "WHERE m.id IN (SELECT MAX(id) FROM movements WHERE UPPER(plate) LIKE ? GROUP BY UPPER(plate)) "
+            "ORDER BY m.id DESC LIMIT 10", (f"%{last4}",)):
+        if r["plate"] in seen:
+            continue
+        ts = _parse_ts(r["ts"])
+        out.append({"kind": "visitor", "plate": r["plate"], "house": (r["house"] or "").split(" ")[0],
+                    "when": ts.strftime("%d %b, %I:%M %p").replace(" 0", " ") if ts else "",
+                    "photo": url_for("movement_photo", movement_id=r["id"]) if r["photo"] else None})
+    return jsonify(out)
+
+
+@app.get("/manifest.webmanifest")
+def manifest():
+    """Lets Chrome 'Add to Home screen' install the guard app full-screen."""
+    return app.response_class(json.dumps({
+        "name": "Gatekeeper Gate", "short_name": "Gate", "start_url": "/g", "scope": "/",
+        "display": "standalone", "orientation": "portrait",
+        "background_color": "#0f172a", "theme_color": "#0f172a",
+        "icons": [{"src": url_for("static", filename="icon-192.png"), "sizes": "192x192", "type": "image/png"},
+                  {"src": url_for("static", filename="icon-512.png"), "sizes": "512x512", "type": "image/png",
+                   "purpose": "any maskable"}],
+    }), mimetype="application/manifest+json")
+
+
 @app.route("/gate")
 @guard_required
 def gate():
@@ -1862,8 +1919,8 @@ def login():
             return redirect(_safe_next() or url_for("admin"))
         if secrets.compare_digest(password, GUARD_PASSWORD):
             session["role"] = "guard"
-            flash("Logged in as guard", "ok")
-            return redirect(_safe_next() or url_for("gate"))
+            session.permanent = True        # the guard's phone stays signed in (90 days)
+            return redirect(_safe_next() or url_for("guard_home"))
         db.execute("INSERT INTO staff_login_failures (ip, ts) VALUES (?, ?)", (ip, now_ist_str()))
         db.execute("DELETE FROM staff_login_failures WHERE ts < ?", (_ts_plus(days=-2),))
         db.commit()
