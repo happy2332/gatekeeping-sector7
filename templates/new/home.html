@@ -161,6 +161,10 @@
       html += (d.visitors || []).map(visitorCard).join('');
       if (!d.residents.length) html += notFound(v);
       results.innerHTML = html;
+      // Search complete (4 digits / 3-digit house): close the phone keyboard so the
+      // results aren't hidden. Typing a full number (ABC) keeps it open until Enter.
+      const typingFull = abc.getAttribute('aria-pressed') === 'true';
+      if (by === 'house' || (!typingFull && /^\d{4}$/.test(v))) q.blur();
     } catch (e) {
       if (mine === seq) results.innerHTML = '<div class="n-msg error">No internet · इंटरनेट नहीं</div>';
     }
@@ -174,6 +178,7 @@
     $('tabH').setAttribute('aria-selected', by === 'house');
     abc.hidden = by === 'house';
     abc.setAttribute('aria-pressed', 'false');
+    q.classList.remove('abc');
     q.inputMode = 'numeric';
     q.maxLength = by === 'house' ? 3 : 14;
     q.placeholder = by === 'house' ? 'e.g. 633' : 'e.g. 1234';
@@ -187,6 +192,7 @@
   abc.addEventListener('click', () => {
     const on = abc.getAttribute('aria-pressed') !== 'true';
     abc.setAttribute('aria-pressed', on);
+    q.classList.toggle('abc', on);
     q.inputMode = on ? 'text' : 'numeric';
     q.placeholder = on ? 'HR26AB1234' : 'e.g. 1234';
     q.blur(); setTimeout(() => q.focus(), 50);  // reopen the keyboard in the new mode

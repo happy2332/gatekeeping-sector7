@@ -1,0 +1,126 @@
+# Resident tutorial 1 (new design) — find a vehicle or a house, no login.
+# Script for ElevenLabs: tutorial/narration/video5_resident_find.txt (local only, not in git).
+# Recorded on a throwaway local server with made-up data; names and phones are fake.
+# No voice yet:  .venv/bin/python make_video.py storyboards/resident_find.yaml --silent
+# With voice:    put 01.mp3 … in audio/resident_find/, then add --restitch (no --silent)
+
+title: "Gatekeeper — गाड़ी या मकान कैसे खोजें"
+output: resident_find
+audio_dir: audio/resident_find   # ElevenLabs clips 01..NN.mp3, one per spoken step
+viewport: {width: 390, height: 844}
+start_url: /
+
+fixtures:
+  houses:
+    - {number: "640", floor: first,  owner: "Suresh Verma", phone: "9810000640", plates: ["HR26FM8872"]}
+    - {number: "633", floor: ground, owner: "Anil Gupta",   phone: "9810000633", plates: ["HR26AB1234"]}
+    - {number: "633", floor: first,  owner: "Meena Joshi",  phone: "9810000634", plates: ["DL3CX5678"]}
+  reserved_houses: ["633"]          # house 633 shows exactly these two owners
+  reserved_contains: ["8872", "2468"]   # 8872 finds one car; 2468 finds nothing
+
+steps:
+  # 01
+  - say: "नमस्ते! यह Gatekeeper ऐप है। इससे आप किसी भी गाड़ी का मालिक तुरंत ढूँढ सकते हैं। इसके लिए लॉगिन की ज़रूरत नहीं है।"
+    do:
+      - wait: 1.0
+
+  # 02
+  - say: "पहली बार ऐप खोलने पर नीचे यह बटन आता है। Save दबाइए, और ऐप को होम स्क्रीन पर रख लीजिए।"
+    do:
+      - highlight: "#install"
+      - wait: 3.0
+      - click: "#installYes"
+      - highlight: "#installHow"
+
+  # 03
+  - say: "फिर यह आपके फ़ोन में एक ऐप की तरह खुलेगा।"
+    do:
+      - wait: 1.6
+      - click: "#installYes"
+
+  # 04
+  - say: "ऊपर दो बटन हैं। गाड़ी नंबर, और मकान नंबर।"
+    do:
+      - highlight: "#tabV"
+      - wait: 1.6
+      - highlight: "#tabH"
+
+  # 05
+  - say: "गाड़ी ढूँढने के लिए, बस नंबर प्लेट के आखिरी चार अंक लिखिए। जैसे, आठ, आठ, सात, दो।"
+    do:
+      - wait: 2.6
+      - type: ["#q", "8872"]
+
+  # 06
+  - say: "लिखते ही गाड़ी का कार्ड आ जाता है। Search बटन दबाने की ज़रूरत नहीं।"
+    do:
+      - highlight: ".n-card"
+
+  # 07
+  - say: "इसमें गाड़ी का पूरा नंबर, मालिक का नाम, मकान नंबर, और फ़ोन नंबर दिखता है।"
+    do:
+      - highlight: ".n-card .n-plate"
+      - wait: 1.8
+      - highlight: ".n-card .n-owner"
+      - wait: 1.8
+      - highlight: ".n-card .n-phone"
+
+  # 08
+  - say: "हरा Call बटन दबाते ही, सीधा फ़ोन लग जाता है।"
+    do:
+      - highlight: ".n-card .n-call"
+
+  # 09
+  - say: "WhatsApp बटन दबाने पर, मालिक के लिए मैसेज तैयार मिलता है, कि आपकी गाड़ी रास्ता रोक रही है, कृपया हटा लीजिए।"
+    do:
+      - highlight: ".n-card .n-wa"
+
+  # 10
+  - say: "पूरा नंबर लिखना हो, तो ABC बटन दबाइए। छोटे या बड़े अक्षर, या बीच में स्पेस, कोई फ़र्क नहीं पड़ता।"
+    do:
+      - wait: 1.4
+      - click: "#abc"
+      - type: ["#q", "hr 26 fm 8872"]
+      - highlight: ".n-card"
+
+  # 11
+  - say: "अगर गाड़ी रजिस्टर नहीं है, तो यह संदेश आता है।"
+    do:
+      - click: "#abc"
+      - type: ["#q", "2468"]
+      - highlight: ".n-none"
+
+  # 12
+  - say: "तब फ़ोटो वाला बटन दबाकर, गाड़ी की फ़ोटो खींचिए।"
+    do:
+      - highlight: "[data-photo]"
+      - wait: 1.6
+      - photo: ["[data-photo]", assets/entry_car.png]
+
+  # 13
+  - say: "फ़ोटो के साथ मैसेज भी तैयार है। Send to Group दबाइए, WhatsApp चुनिए, और सोसाइटी का ग्रुप चुन लीजिए।"
+    do:
+      - scroll: "#shotCap"
+      - highlight: "#shotCap"
+      - wait: 2.0
+      - highlight: "#shotSend"
+
+  # 14
+  - say: "किसी मकान के मालिक को ढूँढना हो, तो ऊपर मकान नंबर वाला बटन दबाइए।"
+    do:
+      - scroll: top
+      - wait: 1.6
+      - click: "#tabH"
+
+  # 15
+  - say: "मकान नंबर लिखिए, जैसे छह, तीन, तीन। उस मकान के सभी मालिक, फ़ोन नंबर के साथ दिख जाते हैं।"
+    do:
+      - wait: 2.0
+      - type: ["#q", "633"]
+      - highlight: "#results"
+
+  # 16
+  - say: "बस इतना ही! गाड़ी नंबर या मकान नंबर लिखिए, और तुरंत संपर्क कीजिए।"
+    do:
+      - scroll: top
+      - highlight: ".n-tabs"

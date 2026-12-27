@@ -370,6 +370,14 @@ class Director:
             loc.fill("")
             p.keyboard.type(str(text), delay=140)
             self.page.wait_for_timeout(1000 * (0.5))  # let live search / lookup respond
+        elif kind == "photo":
+            # Tap a button that opens the camera / file picker and hand it a picture.
+            sel, image = arg
+            loc = self._loc(sel)
+            with p.expect_file_chooser() as fc:
+                self.tap(loc)
+            fc.value.set_files(str(HERE / image))
+            self.page.wait_for_timeout(1000 * (0.8))
         elif kind == "select":
             sel, value = arg
             loc = self._loc(sel)

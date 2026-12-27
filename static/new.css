@@ -34,6 +34,7 @@ a { color: #1d4ed8; }
                   padding: .7rem .8rem; border: 3px solid #1d4ed8; border-radius: 16px; text-transform: uppercase;
                   background: #fff; color: #0f172a; }
 .n-search input::placeholder { color: #94a3b8; font: 700 1.25rem system-ui; letter-spacing: 0; text-transform: none; }
+.n-search input.abc { font-size: 1.45rem; letter-spacing: .04em; }
 .n-search input:focus { outline: none; box-shadow: 0 0 0 4px #93c5fd; }
 .n-abc { flex: 0 0 4.2rem; border: 3px solid #cbd5e1; background: #fff; border-radius: 16px; font: 800 1rem system-ui;
          color: #334155; cursor: pointer; }
