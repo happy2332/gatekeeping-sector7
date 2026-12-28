@@ -4,7 +4,7 @@
 # simulated by the `sms` action (shows an incoming-message banner).
 
 title: Gatekeeper — अपनी प्रोफ़ाइल बनाएं
-output: resident_profile
+output: resident_profile_v1 # old design; the new design video is resident_profile
 audio_dir: audio/profile     # ElevenLabs clips 01..NN.mp3, one per spoken step
 viewport: {width: 390, height: 844}
 start_url: /old        # the old design (the new one is at /)
