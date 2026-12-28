@@ -633,6 +633,20 @@ def stitch(board, name, audio):
 
 
 # --------------------------------------------------------------------------
+def backup_outputs(name):
+    """Never lose a render: copy this video's existing files (mp4s, srt, raw
+    recording, per-step pieces) to out/_backup/<name>-<time>/ before writing."""
+    existing = [p for p in OUT.iterdir()
+                if p.name == f"{name}_parts" or (p.is_file() and p.name.split(".")[0] == name)]
+    if not existing:
+        return
+    dest = OUT / "_backup" / f"{name}-{time.strftime('%Y%m%d-%H%M%S')}"
+    dest.mkdir(parents=True)
+    for p in existing:
+        (shutil.copytree if p.is_dir() else shutil.copy2)(p, dest / p.name)
+    print(f"      backed up {len(existing)} existing output(s) → {dest.relative_to(HERE)}")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("storyboard")
@@ -653,6 +667,7 @@ def main():
     board = yaml.safe_load(Path(args.storyboard).read_text(encoding="utf-8"))
     name = board.get("output") or Path(args.storyboard).stem
     OUT.mkdir(exist_ok=True)
+    backup_outputs(name)
 
     print("[1/4] silent: timing from the text" if args.silent else f"[1/4] TTS ({args.voice}/{args.engine})")
     audio = []
