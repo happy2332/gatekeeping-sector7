@@ -22,7 +22,7 @@
 
 {% block foot %}
 <footer class="n-foot">
-  <a class="profile" href="{{ url_for('new_me') }}">👤 My Profile · मेरा प्रोफ़ाइल</a>
+  <a class="profile" href="{{ url_for('new_me') }}" data-t="profile_click">👤 My Profile · मेरा प्रोफ़ाइल</a>
   <small>© 2026 Sector 7 Pocket C RWA</small>
 </footer>
 
@@ -65,8 +65,8 @@
     if (!r.phone) return '';
     return `<div class="n-phone">📞 ${esc(phoneText(r.phone))}</div>
       <div class="n-actions">
-        <a class="n-btn n-call" href="tel:${esc(r.phone)}"><span class="ico">📞</span>Call</a>
-        <a class="n-btn n-wa" href="${esc(wa(r.wa, text))}" target="_blank" rel="noopener"><svg class="wa-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.2a9.8 9.8 0 0 0-8.4 14.8L2.2 21.8l4.9-1.3A9.8 9.8 0 1 0 12 2.2z" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"/><path transform="translate(6.3 6.3) scale(.47)" fill="currentColor" d="M6.62 10.79c1.44 2.83 3.76 5.14 6.59 6.59l2.2-2.2c.27-.27.67-.36 1.02-.24 1.12.37 2.33.57 3.57.57.55 0 1 .45 1 1V20c0 .55-.45 1-1 1-9.39 0-17-7.61-17-17 0-.55.45-1 1-1h3.5c.55 0 1 .45 1 1 0 1.25.2 2.45.57 3.57.11.35.03.74-.25 1.02l-2.2 2.2z"/></svg>WhatsApp</a>
+        <a class="n-btn n-call" href="tel:${esc(r.phone)}" data-t="call" data-plate="${esc(r.plate || '')}" data-house="${esc(r.house)}" data-to="${esc(r.name)}"><span class="ico">📞</span>Call</a>
+        <a class="n-btn n-wa" href="${esc(wa(r.wa, text))}" target="_blank" rel="noopener" data-t="whatsapp" data-plate="${esc(r.plate || '')}" data-house="${esc(r.house)}" data-to="${esc(r.name)}"><svg class="wa-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.2a9.8 9.8 0 0 0-8.4 14.8L2.2 21.8l4.9-1.3A9.8 9.8 0 1 0 12 2.2z" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"/><path transform="translate(6.3 6.3) scale(.47)" fill="currentColor" d="M6.62 10.79c1.44 2.83 3.76 5.14 6.59 6.59l2.2-2.2c.27-.27.67-.36 1.02-.24 1.12.37 2.33.57 3.57.57.55 0 1 .45 1 1V20c0 .55-.45 1-1 1-9.39 0-17-7.61-17-17 0-.55.45-1 1-1h3.5c.55 0 1 .45 1 1 0 1.25.2 2.45.57 3.57.11.35.03.74-.25 1.02l-2.2 2.2z"/></svg>WhatsApp</a>
       </div>`;
   }
   function owner(r) {
@@ -101,14 +101,14 @@
     return `<div class="n-none">
       <div class="big">🤷</div>
       <p><b>${esc(by === 'house' ? 'House ' + text : spaced(text))}</b> — not registered yet<br>अभी रजिस्टर नहीं है</p>
-      ${by === 'vehicle' ? `<button class="n-btn n-wa" type="button" data-photo="${esc(groupText)}">
+      ${by === 'vehicle' ? `<button class="n-btn n-wa" type="button" data-photo="${esc(groupText)}" data-t="ask_group_photo" data-q="${esc(text)}">
         <span class="ico">📷</span><span>Photo + Ask Group<small>फ़ोटो खींचकर ग्रुप में भेजें</small></span></button>` : ''}
-      <a class="n-btn n-wa" href="https://wa.me/?text=${encodeURIComponent(groupText)}" target="_blank" rel="noopener">
+      <a class="n-btn n-wa" href="https://wa.me/?text=${encodeURIComponent(groupText)}" target="_blank" rel="noopener" data-t="ask_group_text" data-q="${esc(text)}" data-by="${by}">
         <svg class="wa-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.2a9.8 9.8 0 0 0-8.4 14.8L2.2 21.8l4.9-1.3A9.8 9.8 0 1 0 12 2.2z" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"/><path transform="translate(6.3 6.3) scale(.47)" fill="currentColor" d="M6.62 10.79c1.44 2.83 3.76 5.14 6.59 6.59l2.2-2.2c.27-.27.67-.36 1.02-.24 1.12.37 2.33.57 3.57.57.55 0 1 .45 1 1V20c0 .55-.45 1-1 1-9.39 0-17-7.61-17-17 0-.55.45-1 1-1h3.5c.55 0 1 .45 1 1 0 1.25.2 2.45.57 3.57.11.35.03.74-.25 1.02l-2.2 2.2z"/></svg><span>Ask Group (text only)<small>सिर्फ़ मैसेज भेजें</small></span></a>
       <div class="n-shot" id="shot" hidden>
         <img id="shotImg" alt="Vehicle photo">
         <div class="cap" id="shotCap"></div>
-        <button class="n-btn n-wa" type="button" id="shotSend"><svg class="wa-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.2a9.8 9.8 0 0 0-8.4 14.8L2.2 21.8l4.9-1.3A9.8 9.8 0 1 0 12 2.2z" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"/><path transform="translate(6.3 6.3) scale(.47)" fill="currentColor" d="M6.62 10.79c1.44 2.83 3.76 5.14 6.59 6.59l2.2-2.2c.27-.27.67-.36 1.02-.24 1.12.37 2.33.57 3.57.57.55 0 1 .45 1 1V20c0 .55-.45 1-1 1-9.39 0-17-7.61-17-17 0-.55.45-1 1-1h3.5c.55 0 1 .45 1 1 0 1.25.2 2.45.57 3.57.11.35.03.74-.25 1.02l-2.2 2.2z"/></svg><span>Send to Group<small>ग्रुप में भेजें</small></span></button>
+        <button class="n-btn n-wa" type="button" id="shotSend" data-t="send_group"><svg class="wa-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.2a9.8 9.8 0 0 0-8.4 14.8L2.2 21.8l4.9-1.3A9.8 9.8 0 1 0 12 2.2z" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"/><path transform="translate(6.3 6.3) scale(.47)" fill="currentColor" d="M6.62 10.79c1.44 2.83 3.76 5.14 6.59 6.59l2.2-2.2c.27-.27.67-.36 1.02-.24 1.12.37 2.33.57 3.57.57.55 0 1 .45 1 1V20c0 .55-.45 1-1 1-9.39 0-17-7.61-17-17 0-.55.45-1 1-1h3.5c.55 0 1 .45 1 1 0 1.25.2 2.45.57 3.57.11.35.03.74-.25 1.02l-2.2 2.2z"/></svg><span>Send to Group<small>ग्रुप में भेजें</small></span></button>
       </div>
     </div>`;
   }
@@ -137,6 +137,7 @@
       try { await navigator.share({files: [file], text: caption}); } catch (err) {}
     } else {
       alert('This browser can\'t attach the photo. WhatsApp will open with the message — attach the photo there.');
+      window.gkTrack && gkTrack('send_group_fallback');
       location.href = 'https://wa.me/?text=' + encodeURIComponent(caption);
     }
   });
@@ -187,10 +188,11 @@
     setHint();
     q.focus();
   }
-  $('tabV').addEventListener('click', () => setBy('vehicle'));
-  $('tabH').addEventListener('click', () => setBy('house'));
+  $('tabV').addEventListener('click', () => { window.gkTrack && gkTrack('tab', {by: 'vehicle'}); setBy('vehicle'); });
+  $('tabH').addEventListener('click', () => { window.gkTrack && gkTrack('tab', {by: 'house'}); setBy('house'); });
   abc.addEventListener('click', () => {
     const on = abc.getAttribute('aria-pressed') !== 'true';
+    if (on && window.gkTrack) gkTrack('abc');
     abc.setAttribute('aria-pressed', on);
     q.classList.toggle('abc', on);
     q.inputMode = on ? 'text' : 'numeric';
@@ -210,14 +212,16 @@
   let first = true;
   try { first = !localStorage.getItem('gk_install_seen'); } catch (e) {}
   if (!standalone && first) {
-    window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); deferred = e; box.hidden = false; });
-    setTimeout(() => { if (!deferred) box.hidden = false; }, 2500);   // no prompt (iPhone etc.): show how
+    const show = () => { if (box.hidden) { box.hidden = false; window.gkTrack && gkTrack('install_shown'); } };
+    window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); deferred = e; show(); });
+    setTimeout(() => { if (!deferred) show(); }, 2500);   // no prompt (iPhone etc.): show how
   }
   $('installYes').addEventListener('click', async () => {
+    window.gkTrack && gkTrack('install_save');
     if (deferred) { deferred.prompt(); await deferred.userChoice.catch(() => {}); seen(); }
     else { $('installHow').hidden = false; $('installYes').textContent = '✓ OK'; $('installYes').onclick = seen; }
   });
-  $('installNo').addEventListener('click', seen);
+  $('installNo').addEventListener('click', () => { window.gkTrack && gkTrack('install_dismiss'); seen(); });
 })();
 </script>
 {% endblock %}

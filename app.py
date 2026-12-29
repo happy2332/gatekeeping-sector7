@@ -1,4 +1,6 @@
 import csv
+import gzip
+import time
 import hashlib
 import hmac
 import json
@@ -206,6 +208,156 @@ def security_headers(resp):
     return resp
 
 
+# ---- Usage log ---------------------------------------------------------------------
+# Events are collected in g.events during a request and written after it (see
+# _flush_events), so logging can never break a page or commit half a change.
+EVENT_KEEP_DAYS = 90
+ARCHIVE_DIR = os.environ.get("GK_ARCHIVE_DIR") or os.path.join(os.path.dirname(os.path.abspath(DB_PATH)), "archive")
+VISITOR_COOKIE = "gk_vid"
+SLOW_REQUEST_MS = 2000
+# What the pages may report from the browser (anything else is ignored).
+CLIENT_EVENTS = {"call", "whatsapp", "ask_group_photo", "ask_group_text", "send_group", "send_group_fallback",
+                 "install_shown", "install_save", "install_dismiss", "abc", "tab", "profile_click",
+                 "guard_call", "photo_open"}
+CLIENT_EVENTS_PER_HOUR = 300
+_last_prune = {"day": None}
+
+
+def _ui_of(path):
+    if path.startswith("/old"):
+        return "old"
+    if path.startswith(("/g/", "/gate", "/api/guard", "/api/checkin-photo", "/movements")) or path == "/g":
+        return "guard"
+    if path.startswith(("/admin", "/log", "/vehicles", "/houses", "/inside", "/hooks")):
+        return "admin"
+    return "resident"
+
+
+def _device(ua):
+    ua = ua or ""
+    device = ("iPhone" if "iPhone" in ua else "iPad" if "iPad" in ua else "Android" if "Android" in ua
+              else "Windows" if "Windows" in ua else "Mac" if "Macintosh" in ua else "Linux" if "Linux" in ua
+              else "other")
+    browser = ("Samsung" if "SamsungBrowser" in ua else "Edge" if "Edg/" in ua else "Firefox" if "Firefox" in ua
+               else "Chrome" if ("Chrome" in ua or "CriOS" in ua) else "Safari" if "Safari" in ua else "other")
+    if "; wv)" in ua:
+        browser += " (in-app)"     # e.g. a link opened inside WhatsApp
+    return device, browser
+
+
+def log_event(kind, name, /, **detail):
+    """Queue one usage event for this request (written after the response)."""
+    try:
+        g.setdefault("events", []).append((now_ist_str(), kind, name, detail))
+    except RuntimeError:          # outside a request (background thread): skip
+        pass
+
+
+@app.before_request
+def _start_request():
+    g.t0 = time.monotonic()
+    g.visitor = request.cookies.get(VISITOR_COOKIE) or ""
+    if not re.fullmatch(r"[0-9a-f]{16}", g.visitor):
+        g.visitor, g.new_visitor = secrets.token_hex(8), True
+
+
+@app.after_request
+def _usage_after(resp):
+    ms = int((time.monotonic() - g.get("t0", time.monotonic())) * 1000)
+    if (request.method == "GET" and resp.status_code == 200 and resp.mimetype == "text/html"):
+        log_event("view", "page", status=resp.status_code, ms=ms)
+    if ms > SLOW_REQUEST_MS:
+        log_event("problem", "slow", ms=ms, status=resp.status_code)
+    if g.get("new_visitor"):
+        resp.set_cookie(VISITOR_COOKIE, g.visitor, max_age=2 * 365 * 86400, httponly=True, samesite="Lax",
+                        secure=bool(app.config.get("SESSION_COOKIE_SECURE")))
+    return resp
+
+
+@app.errorhandler(500)
+def _server_error(e):
+    orig = getattr(e, "original_exception", None) or e
+    log_event("problem", "error", error=type(orig).__name__, message=str(orig)[:300])
+    return "Something went wrong. Please try again.", 500
+
+
+def _archive_old_events(db):
+    """Once a day: copy events older than EVENT_KEEP_DAYS to archive/events-YYYY-MM.jsonl.gz,
+    and only after the copy is safely on disk, delete them from the live table."""
+    today = now_ist().strftime("%Y-%m-%d")
+    if _last_prune["day"] == today:
+        return
+    _last_prune["day"] = today
+    cutoff = _ts_plus(days=-EVENT_KEEP_DAYS)
+    rows = db.execute("SELECT * FROM events WHERE ts < ? ORDER BY id", (cutoff,)).fetchall()
+    if not rows:
+        return
+    os.makedirs(ARCHIVE_DIR, exist_ok=True)
+    by_month = {}
+    for r in rows:
+        by_month.setdefault(r["ts"][:7], []).append(dict(r))
+    for month, items in by_month.items():
+        path = os.path.join(ARCHIVE_DIR, f"events-{month}.jsonl.gz")
+        with gzip.open(path, "at", encoding="utf-8") as f:      # appending = a new gzip member; still one valid file
+            for item in items:
+                f.write(json.dumps(item, ensure_ascii=False) + "\n")
+            f.flush()
+            os.fsync(f.fileno())
+    db.execute("DELETE FROM events WHERE ts < ? AND id <= ?", (cutoff, rows[-1]["id"]))
+
+
+def _flush_events(exc):
+    events = g.pop("events", None)
+    if not events:
+        return
+    try:
+        db = get_db()
+        if exc is not None:
+            db.rollback()          # the page failed: don't save its half-done work, only the log
+        device, browser = _device(request.headers.get("User-Agent"))
+        ref = request.referrer or ""
+        ref = "" if ref.startswith(request.host_url) else ref[:200]
+        common = (_ui_of(request.path), request.full_path.rstrip("?")[:300], g.get("visitor"),
+                  current_resident_phone(), current_role(), device, browser,
+                  1 if request.cookies.get("gk_sa") == "1" else 0, ref, _sha256("ip:" + client_ip())[:16])
+        db.executemany(
+            "INSERT INTO events (ts, kind, name, ui, path, visitor, resident, role, device, browser, standalone, "
+            "referrer, ip_hash, detail) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            [(ts, kind, name, *common, json.dumps(detail, ensure_ascii=False) if detail else None)
+             for ts, kind, name, detail in events])
+        _archive_old_events(db)
+        db.commit()
+    except Exception as e:      # the log must never take a page down
+        app.logger.warning("usage log failed: %s", e)
+
+
+def _result_rows(items):
+    """What a search showed: plate(s), name, house, floor, phone (admin-only log)."""
+    out = []
+    for r in items:
+        row = {k: r.get(k) for k in ("plate", "plates", "name", "house", "floor", "phone", "kind", "when") if r.get(k)}
+        out.append(row)
+    return out
+
+
+@app.post("/api/event")
+def api_event():
+    """Clicks reported by the pages (Call, WhatsApp, Ask Group…). Only known names,
+    short values, and at most CLIENT_EVENTS_PER_HOUR per device."""
+    data = request.get_json(force=True, silent=True) or {}
+    data = data if isinstance(data, dict) else {}
+    name = str(data.get("name", ""))
+    if name not in CLIENT_EVENTS:
+        return "", 204
+    recent = get_db().execute("SELECT COUNT(*) c FROM events WHERE kind = 'click' AND ip_hash = ? AND ts >= ?",
+                              (_sha256("ip:" + client_ip())[:16], _ts_plus(hours=-1))).fetchone()["c"]
+    if recent >= CLIENT_EVENTS_PER_HOUR:
+        return "", 204
+    detail = {k: str(data[k])[:60] for k in ("plate", "house", "q", "by", "to", "page") if data.get(k) is not None}
+    log_event("click", name, **detail)
+    return "", 204
+
+
 @app.context_processor
 def inject_role():
     role = current_role()
@@ -287,6 +439,12 @@ def get_db():
         g.db.row_factory = sqlite3.Row
         g.db.execute("PRAGMA foreign_keys = ON")
     return g.db
+
+
+@app.teardown_request
+def _write_usage_log(exc):
+    """Runs while the request is still readable (teardown_appcontext is too late)."""
+    _flush_events(exc)
 
 
 @app.teardown_appcontext
@@ -403,6 +561,25 @@ def init_db():
         CREATE INDEX IF NOT EXISTS idx_otp_codes_phone ON otp_codes(phone, created_at);
 
         -- Every call to /hooks/sms, so the admin can see the phone is reaching us.
+        -- Usage log (admin → Usage). Rows older than EVENT_KEEP_DAYS are first
+        -- appended to archive/events-YYYY-MM.jsonl.gz, then deleted.
+        CREATE TABLE IF NOT EXISTS events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            ts TEXT NOT NULL,
+            kind TEXT NOT NULL,      -- view / search / click / auth / profile / guard / admin / problem
+            name TEXT NOT NULL,      -- e.g. call, pin_set, vehicle_add, gemini_fail
+            ui TEXT,                 -- resident / old / guard / admin
+            path TEXT,
+            visitor TEXT,            -- random id from the gk_vid cookie (anonymous)
+            resident TEXT,           -- signed-in resident's phone, if any
+            role TEXT,
+            device TEXT, browser TEXT, standalone INTEGER, referrer TEXT,
+            ip_hash TEXT,
+            detail TEXT              -- JSON
+        );
+        CREATE INDEX IF NOT EXISTS idx_events_ts ON events(ts);
+        CREATE INDEX IF NOT EXISTS idx_events_kind ON events(kind, name);
+
         CREATE TABLE IF NOT EXISTS hook_events (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             ts TEXT NOT NULL,
@@ -597,6 +774,12 @@ def index():
             partial_matches.sort(key=lambda r: r["plate"])
             not_found = not partial_matches and not found
 
+    if q_raw:
+        shown = ([dict(r) for r in house_owners] if house_q else
+                 ([dict(found)] if found else []) + [dict(r) for r in partial_matches])
+        log_event("search", "find_old", by="house" if house_q else "vehicle", q=q_raw, n=len(shown),
+                  results=[{k: r.get(k) for k in ("plate", "plates", "owner_name", "house_number", "number",
+                                                  "floor", "house_floor", "phone") if r.get(k)} for r in shown])
     return render_template(
         "search_landing.html",
         q=q_raw, found=found, partial_matches=partial_matches, not_found=not_found,
@@ -807,6 +990,7 @@ def api_guard_find():
             out.append({"kind": "resident", "plate": " · ".join(plates), "house": h["number"],
                         "floor": FLOOR_LABELS.get(h["floor"], h["floor"]) if h["floor"] else "",
                         "name": h["owner_name"] or "", "phone": h["phone"] or ""})
+        log_event("search", "guard_find", by="house", q=house, n=len(out), results=_result_rows(out))
         return jsonify(out)
     last4 = request.args.get("last4", "")
     if not re.fullmatch(r"\d{4}", last4):
@@ -831,6 +1015,7 @@ def api_guard_find():
         out.append({"kind": "visitor", "plate": r["plate"], "house": (r["house"] or "").split(" ")[0],
                     "when": ts.strftime("%d %b, %I:%M %p").replace(" 0", " ") if ts else "",
                     "photo": url_for("movement_photo", movement_id=r["id"]) if r["photo"] else None})
+    log_event("search", "guard_find", by="vehicle", q=last4, n=len(out), results=_result_rows(out))
     return jsonify(out)
 
 
@@ -1090,6 +1275,7 @@ def _read_plate(data, mime):
                 reply = json.loads(resp.read().decode())
         except Exception as e:   # quota (429), outage, timeout: try the next model
             app.logger.warning("plate reader %s failed: %s", model, getattr(e, "code", e))
+            log_event("problem", "gemini_fail", model=model, error=str(getattr(e, "code", type(e).__name__)))
             continue
         text = "".join(part.get("text", "") for cand in reply.get("candidates", [])[:1]
                        for part in cand.get("content", {}).get("parts", []))
@@ -1154,6 +1340,7 @@ def api_checkin_photo():
                       (plate, _ts_plus(minutes=-CHECKIN_REPEAT_MINUTES))).fetchone()
     if last:
         at = _parse_ts(last["ts"]).strftime("%I:%M %p").lstrip("0")
+        log_event("guard", "checkin_duplicate", plate=plate, house=number)
         return jsonify({"error": f"{plate} was already checked in at {at}"}), 409
 
     ext = {"image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "image/heic": "heic"}[mime]
@@ -1173,6 +1360,7 @@ def api_checkin_photo():
          None if veh else str(number), name, 1 if full else 0, now))
     _delete_old_photos(db)
     db.commit()
+    log_event("guard", "checkin", plate=plate, last4=last4, gemini_read=read, read=full, house=number, kind=kind)
     return jsonify({"id": cur.lastrowid, "plate": plate, "read": full, "house": number, "kind": kind})
 
 
@@ -1205,6 +1393,7 @@ def admin_fix_plate(movement_id):
         else:
             db.execute("UPDATE movements SET plate = ?, plate_read = NULL WHERE id = ?", (plate, movement_id))
         db.commit()
+        log_event("admin", "plate_fixed", movement=movement_id, plate=plate)
         flash(f"Saved {plate}", "ok")
     return redirect(request.referrer if (request.referrer or "").startswith(request.host_url) else url_for("log_view"))
 
@@ -1575,11 +1764,13 @@ def resident_login():
         wrong = "Phone number or PIN is wrong. New here or forgot your PIN? Use “Get my PIN”."
         if row and row["pin_hash"] and row["must_reset"]:
             check_password_hash(generate_password_hash("x"), pin)
+            log_event("auth", "login_needs_reset", phone=phone)
             flash(RESET_NEEDED_MSG, "error")
             return render_template(_tpl("me_login.html"), phone=request.form.get("phone", ""), reset_needed=True)
         if not row or not row["pin_hash"]:
             # Same work + same message whether or not the phone exists.
             check_password_hash(generate_password_hash("x"), pin)
+            log_event("auth", "login_unknown", phone=phone or request.form.get("phone", "")[:20])
             flash(wrong, "error")
             return render_template(_tpl("me_login.html"), phone=request.form.get("phone", ""))
         if not check_password_hash(row["pin_hash"], pin):
@@ -1587,10 +1778,12 @@ def resident_login():
             if fails >= PIN_MAX_FAILS:
                 db.execute("UPDATE residents SET failed_attempts = 0, must_reset = 1 WHERE phone = ?", (phone,))
                 db.commit()
+                log_event("auth", "login_locked_reset", phone=phone)
                 flash(RESET_NEEDED_MSG, "error")
                 return render_template(_tpl("me_login.html"), phone=request.form.get("phone", ""), reset_needed=True)
             db.execute("UPDATE residents SET failed_attempts = ? WHERE phone = ?", (fails, phone))
             db.commit()
+            log_event("auth", "login_wrong_pin", phone=phone, attempt=fails)
             left = PIN_MAX_FAILS - fails
             flash(f"Wrong PIN. {left} {'try' if left == 1 else 'tries'} left, then you'll need to set a new PIN "
                   "with an SMS code.", "error")
@@ -1600,6 +1793,7 @@ def resident_login():
         session.permanent = True
         session["resident_phone"] = phone
         session["resident_pin_ver"] = row["pin_version"]
+        log_event("auth", "login", phone=phone)
         if row["pin_default"]:
             flash(f"{DEFAULT_PIN} is a temporary PIN set by the admin. Please choose your own PIN now.", "error")
             return redirect(_url("change_pin"))
@@ -1609,6 +1803,7 @@ def resident_login():
 
 @app.post("/old/me/logout")
 def resident_logout():
+    log_event("auth", "logout", phone=session.get("resident_phone"))
     session.pop("resident_phone", None)
     session.pop("resident_pin_ver", None)
     flash("Signed out", "ok")
@@ -1630,8 +1825,10 @@ def get_pin():
             db = get_db()
             problem = _issue_otp(db, phone, client_ip())
             if problem:
+                log_event("auth", "code_refused", phone=phone, reason=problem[:80])
                 flash(problem, "error")
             else:
+                log_event("auth", "code_sent", phone=phone)
                 flash(f"Code sent by SMS to {filter_phone(phone)}. It can take a minute.", "ok")
             ctx["wait_seconds"], ctx["codes_left"] = _otp_status(db, phone)
             # A "wait a minute" refusal still means a code is on its way: keep the code box.
@@ -1640,11 +1837,13 @@ def get_pin():
                                    limit_reached=problem == OTP_LIMIT_MSG, **ctx)
         code = re.sub(r"\s", "", request.form.get("code", ""))
         if not _check_otp(get_db(), phone, code):
+            log_event("auth", "code_wrong", phone=phone)
             flash("That code is wrong or has expired. Tap “Send again” for a new one.", "error")
             ctx["wait_seconds"], ctx["codes_left"] = _otp_status(get_db(), phone)
             return render_template(_tpl("me_get_pin.html"), phone=raw_phone, sent=True, **ctx)
         session["otp_phone"] = phone
         session["otp_verified_at"] = now_ist_str()
+        log_event("auth", "code_ok", phone=phone)
         return redirect(_url("set_pin"))
     return render_template(_tpl("me_get_pin.html"), phone="", sent=False, **ctx)
 
@@ -1678,6 +1877,7 @@ def set_pin():
         session.permanent = True
         session["resident_phone"] = phone
         session["resident_pin_ver"] = version
+        log_event("auth", "pin_set", phone=phone)
         flash("PIN set. You're signed in on this phone for 90 days.", "ok")
         return redirect(_url("me"))
     return render_template(_tpl("me_set_pin.html"), phone=phone)
@@ -1714,6 +1914,7 @@ def change_pin():
                    (generate_password_hash(request.form["pin"]), version, now_ist_str(), phone))
         db.commit()
         session["resident_pin_ver"] = version   # stay signed in here; other devices are signed out
+        log_event("auth", "pin_changed", phone=phone)
         flash("PIN changed.", "ok")
         return redirect(_url("me"))
     return render_template(_tpl("me_change_pin.html"))
@@ -1781,6 +1982,12 @@ def _save_profile(db, phone, form):
     conflicts = [r for r in (_plate_owner(db, p, prof["id"] if prof else None) for p in plates) if r]
     if conflicts:
         return None, conflicts
+    before = ({"name": prof["owner_name"], "house": prof["number"], "floor": prof["floor"],
+               "plates": [r["plate"] for r in db.execute("SELECT plate FROM vehicles WHERE house_id = ?", (prof["id"],))]}
+              if prof else None)
+    after = {"name": form["owner_name"], "house": str(number), "floor": floor, "plates": plates}
+    log_event("profile", "profile_saved" if prof else "profile_created", phone=phone,
+              by=current_role(), before=before, after=after)
     if prof:
         hid = prof["id"]
         db.execute("UPDATE houses SET owner_name = ?, number = ?, floor = ? WHERE id = ?",
@@ -1883,6 +2090,7 @@ def admin_reset_pin(phone):
     db.execute("DELETE FROM otp_codes WHERE phone = ?", (phone,))
     db.execute("DELETE FROM pin_failures WHERE phone = ?", (phone,))
     db.commit()
+    log_event("admin", "pin_reset", phone=phone)
     flash(f"PIN for {filter_phone(phone)} reset to {DEFAULT_PIN}, and their code and PIN-try limits are cleared. "
           "They'll be asked to choose their own PIN when they sign in. Their other devices are signed out.", "ok")
     return redirect(url_for("admin_profile", phone=phone[3:]))
@@ -1978,11 +2186,13 @@ def _staff_login(role):
             db.execute("DELETE FROM staff_login_failures WHERE ip = ?", (ip,))
             db.commit()
             session["role"] = role
+            log_event("auth", "staff_login", staff=role)
             if role == "admin":
                 flash("Logged in as admin", "ok")
                 return redirect(_safe_next() or url_for("admin"))
             session.permanent = True        # the guard's phone stays signed in (90 days)
             return redirect(_safe_next() or url_for("guard_home"))
+        log_event("auth", "staff_login_wrong", staff=role)
         db.execute("INSERT INTO staff_login_failures (ip, ts) VALUES (?, ?)", (ip, now_ist_str()))
         db.execute("DELETE FROM staff_login_failures WHERE ts < ?", (_ts_plus(days=-2),))
         db.commit()
@@ -2044,6 +2254,93 @@ def admin():
     return render_template("admin.html", stats=stats, hook_events=hook_events, blocked_devices=blocked_devices,
                            sms_hook_enabled=bool(SMS_HOOK_SECRET),
                            phone_webhook_enabled=bool(PHONE_WEBHOOK_URL))
+
+
+@app.get("/admin/usage")
+@admin_required
+def admin_usage():
+    """Usage dashboard: visitors, searches, clicks, sign-ups, profile changes, problems."""
+    db = get_db()
+    day0 = now_ist().strftime("%Y-%m-%d 00:00:00")
+    week0 = _ts_plus(days=-7)
+
+    def one(sql, *a):
+        return db.execute(sql, a).fetchone()[0]
+
+    first_seen = "SELECT visitor, MIN(ts) f FROM events WHERE visitor IS NOT NULL GROUP BY visitor"
+    totals = {
+        "visitors_today": one("SELECT COUNT(DISTINCT visitor) FROM events WHERE ts >= ?", day0),
+        "visitors_week": one("SELECT COUNT(DISTINCT visitor) FROM events WHERE ts >= ?", week0),
+        "visitors_all": one("SELECT COUNT(DISTINCT visitor) FROM events"),
+        "new_today": one(f"SELECT COUNT(*) FROM ({first_seen}) WHERE f >= ?", day0),
+        "searches_today": one("SELECT COUNT(*) FROM events WHERE kind='search' AND ts >= ? AND detail NOT LIKE '%\"short\": true%'", day0),
+        "installed": one("SELECT COUNT(DISTINCT visitor) FROM events WHERE standalone = 1"),
+    }
+    days = db.execute(f"""
+        SELECT substr(ts, 1, 10) d,
+               COUNT(DISTINCT visitor) visitors,
+               SUM(kind='view') views,
+               SUM(kind='search' AND detail NOT LIKE '%"short": true%') searches,
+               SUM(kind='search' AND detail LIKE '%"n": 0%') not_found,
+               SUM(kind='click' AND name='call') calls,
+               SUM(kind='click' AND name='whatsapp') whatsapps,
+               SUM(kind='click' AND name IN ('ask_group_photo','ask_group_text','send_group')) group_asks,
+               SUM(kind='auth' AND name='pin_set') pins,
+               (SELECT COUNT(*) FROM ({first_seen}) WHERE substr(f, 1, 10) = substr(e.ts, 1, 10)) new_visitors
+        FROM events e WHERE ts >= ? GROUP BY d ORDER BY d DESC""", (_ts_plus(days=-14),)).fetchall()
+    not_found = db.execute("""
+        SELECT json_extract(detail, '$.q') q, json_extract(detail, '$.by') by, COUNT(*) n, MAX(ts) last
+        FROM events WHERE kind='search' AND json_extract(detail, '$.n') = 0
+        GROUP BY UPPER(json_extract(detail, '$.q')), by ORDER BY n DESC, last DESC LIMIT 25""").fetchall()
+    hours = db.execute("""SELECT CAST(substr(ts, 12, 2) AS INTEGER) h, COUNT(*) n FROM events
+                          WHERE kind='search' GROUP BY h ORDER BY h""").fetchall()
+    signups = db.execute("""
+        SELECT r.phone, r.created_at, r.pin_set_at, r.must_reset, r.pin_default,
+               (SELECT GROUP_CONCAT(h.number || COALESCE(' ' || h.floor, '') || ' · ' || h.owner_name, '; ')
+                  FROM houses h WHERE h.phone = r.phone) AS profile,
+               (SELECT COUNT(*) FROM vehicles v JOIN houses h ON h.id = v.house_id WHERE h.phone = r.phone) AS vehicles,
+               (SELECT MAX(ts) FROM events WHERE kind='auth' AND name IN ('login', 'pin_set')
+                  AND json_extract(detail, '$.phone') = r.phone) AS last_login
+        FROM residents r WHERE r.pin_hash IS NOT NULL ORDER BY r.created_at DESC""").fetchall()
+    changes = db.execute("""SELECT ts, name, detail FROM events WHERE kind IN ('profile', 'admin')
+                            ORDER BY id DESC LIMIT 60""").fetchall()
+    problems = db.execute("""SELECT ts, name, path, detail FROM events WHERE kind='problem'
+                             ORDER BY id DESC LIMIT 30""").fetchall()
+    kind = request.args.get("kind", "")
+    recent = db.execute("SELECT * FROM events WHERE (? = '' OR kind = ?) AND kind != 'view' ORDER BY id DESC LIMIT 200"
+                        if kind != "view" else "SELECT * FROM events WHERE kind = ? OR ? = '' ORDER BY id DESC LIMIT 200",
+                        (kind, kind)).fetchall()
+    archives = sorted(os.listdir(ARCHIVE_DIR), reverse=True) if os.path.isdir(ARCHIVE_DIR) else []
+    return render_template("admin_usage.html", totals=totals, days=days, not_found=not_found, hours=hours,
+                           signups=signups, changes=changes, problems=problems, recent=recent, kind=kind,
+                           archives=[a for a in archives if re.fullmatch(r"events-\d{4}-\d{2}\.jsonl\.gz", a)],
+                           keep_days=EVENT_KEEP_DAYS, json=json)
+
+
+@app.get("/admin/usage.csv")
+@admin_required
+def admin_usage_csv():
+    """Everything in the live usage log (last EVENT_KEEP_DAYS days), for a laptop backup."""
+    rows = get_db().execute("SELECT * FROM events ORDER BY id").fetchall()
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    cols = rows[0].keys() if rows else ["id", "ts", "kind", "name"]
+    w.writerow(cols)
+    for r in rows:
+        w.writerow([_csv_safe(r[c]) for c in cols])
+    return Response(buf.getvalue(), mimetype="text/csv",
+                    headers={"Content-Disposition": f"attachment; filename=gatekeeper-usage-{now_ist():%Y-%m-%d}.csv"})
+
+
+@app.get("/admin/usage/archive/<name>")
+@admin_required
+def admin_usage_archive(name):
+    if not re.fullmatch(r"events-\d{4}-\d{2}\.jsonl\.gz", name):
+        abort(404)
+    path = os.path.join(ARCHIVE_DIR, name)
+    if not os.path.isfile(path):
+        abort(404)
+    return send_file(path, mimetype="application/gzip", as_attachment=True, download_name=name)
 
 
 @app.route("/admin/vehicles/<int:vehicle_id>/edit", methods=["GET", "POST"])
@@ -2334,6 +2631,7 @@ def new_api_find():
     out = {"residents": [], "visitors": []}
     if by == "house":
         if not re.fullmatch(r"\d{3}", q):
+            log_event("search", "find", by="house", q=request.args.get("q", ""), n=None, short=True)
             return jsonify({**out, "need": "house"})
         rows = db.execute(
             "SELECT h.*, (SELECT GROUP_CONCAT(plate, ' ') FROM vehicles WHERE house_id = h.id) AS plates "
@@ -2346,8 +2644,11 @@ def new_api_find():
                 "plates": (h["plates"] or "").split(), "name": h["owner_name"] or "", "house": h["number"],
                 "floor": FLOOR_LABELS.get(h["floor"], h["floor"]) if h["floor"] else "",
                 "phone": h["phone"] if show else "", "wa": _wa_number(h["phone"]) if show else ""})
+        log_event("search", "find", by="house", q=request.args.get("q", ""), n=len(out["residents"]),
+                  results=_result_rows(out["residents"]))
         return jsonify(out)
     if len(re.sub(r"\D", "", q)) < FIND_PARTIAL_MIN_DIGITS:
+        log_event("search", "find", by="vehicle", q=request.args.get("q", ""), n=None, short=True)
         return jsonify({**out, "need": "vehicle"})
     like = f"%{q}%"
     seen = set()
@@ -2371,6 +2672,8 @@ def new_api_find():
         ts = _parse_ts(r["ts"])
         out["visitors"].append({"plate": r["plate"], "house": (r["house"] or "").split(" ")[0],
                                 "when": ts.strftime("%d %b, %I:%M %p").replace(" 0", " ") if ts else ""})
+    log_event("search", "find", by="vehicle", q=request.args.get("q", ""), n=len(out["residents"]),
+              visitors=len(out["visitors"]), results=_result_rows(out["residents"] + out["visitors"]))
     return jsonify(out)
 
 
@@ -2409,6 +2712,7 @@ def new_me_setup():
     else:
         owner = _plate_owner(db, plate)
         if owner:
+            log_event("profile", "plate_taken", phone=phone, plate=plate, owner_house=owner["number"])
             problem = (f"{plate} is already registered to {owner['owner_name']} (house {owner['number']}, "
                        f"{filter_phone(owner['phone'])}). Ask them or the admin to remove it first.")
     if problem:
@@ -2418,6 +2722,8 @@ def new_me_setup():
                      (number, name, phone, floor)).lastrowid
     db.execute("INSERT INTO vehicles (house_id, plate) VALUES (?, ?)", (hid, plate))
     db.commit()
+    log_event("profile", "profile_created", phone=phone, by="resident",
+              after={"name": name, "house": str(number), "floor": floor, "plates": [plate]})
     flash("Saved · सेव हो गया", "ok")
     return redirect(url_for("new_me"))
 
@@ -2439,6 +2745,9 @@ def new_me_details():
     db.execute("UPDATE houses SET owner_name = ?, number = ?, floor = ? WHERE id = ?",
                (name, number, floor, prof["id"]))
     db.commit()
+    log_event("profile", "details_changed", phone=phone, by="resident",
+              before={"name": prof["owner_name"], "house": prof["number"], "floor": prof["floor"]},
+              after={"name": name, "house": str(number), "floor": floor})
     flash("Saved · सेव हो गया", "ok")
     return redirect(url_for("new_me"))
 
@@ -2459,11 +2768,13 @@ def new_me_vehicle_add():
         return redirect(url_for("new_me"))
     owner = _plate_owner(db, plate, prof["id"])
     if owner:
+        log_event("profile", "plate_taken", phone=phone, plate=plate, owner_house=owner["number"])
         flash(f"{plate} is already registered to {owner['owner_name']} (house {owner['number']}, "
               f"{filter_phone(owner['phone'])}). Ask them or the admin to remove it first.", "error")
         return redirect(url_for("new_me", add=1))
     db.execute("INSERT INTO vehicles (house_id, plate) VALUES (?, ?)", (prof["id"], plate))
     db.commit()
+    log_event("profile", "vehicle_added", phone=phone, by="resident", plate=plate, house=prof["number"])
     flash(f"{plate} added · जुड़ गई", "ok")
     return redirect(url_for("new_me"))
 
@@ -2480,6 +2791,7 @@ def new_me_vehicle_remove(vehicle_id):
     db.execute("UPDATE movements SET vehicle_id = NULL WHERE vehicle_id = ?", (row["id"],))
     db.execute("DELETE FROM vehicles WHERE id = ?", (row["id"],))
     db.commit()
+    log_event("profile", "vehicle_removed", phone=phone, by="resident", plate=row["plate"], house=prof["number"])
     flash(f"{row['plate']} removed · हटा दी", "ok")
     return redirect(url_for("new_me"))
 

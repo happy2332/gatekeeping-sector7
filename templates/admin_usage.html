@@ -1,0 +1,102 @@
+{% extends "base.html" %}
+{% block title %}Usage{% endblock %}
+{% macro d(row) %}{% set x = json.loads(row.detail) if row.detail else {} %}{{ x | tojson }}{% endmacro %}
+{% block content %}
+<section class="card">
+  <h1>Usage</h1>
+  <p class="muted" style="margin:.2rem 0 .8rem">
+    Kept {{ keep_days }} days here; older rows are first copied to a monthly archive file, then removed.
+    <a href="{{ url_for('admin_usage_csv') }}">⬇ Download all (CSV)</a>
+    {% for a in archives %} · <a href="{{ url_for('admin_usage_archive', name=a) }}">⬇ {{ a }}</a>{% endfor %}
+  </p>
+  <div class="row" style="flex-wrap:wrap;gap:.6rem">
+    {% for label, key in [('Visitors today', 'visitors_today'), ('New today', 'new_today'), ('Visitors 7 days', 'visitors_week'),
+                          ('Visitors all', 'visitors_all'), ('Searches today', 'searches_today'), ('Opened as app', 'installed')] %}
+      <div class="card" style="flex:1 1 9rem;margin:0;text-align:center">
+        <div style="font-size:1.8rem;font-weight:800">{{ totals[key] }}</div><div class="muted">{{ label }}</div>
+      </div>
+    {% endfor %}
+  </div>
+</section>
+
+<section class="card">
+  <h2>Who has signed up ({{ signups | length }})</h2>
+  <div class="table-wrap"><table class="data sortable">
+    <thead><tr><th>Phone</th><th>Profile (house · name)</th><th>Vehicles</th><th>Signed up</th><th>PIN set</th><th>Last sign-in</th><th>PIN</th></tr></thead>
+    <tbody>
+    {% for r in signups %}
+      <tr>
+        <td><a href="{{ url_for('admin_profile', phone=r.phone[3:]) }}">{{ r.phone | phone }}</a></td>
+        <td>{{ r.profile or '— (no profile yet)' }}</td>
+        <td>{{ r.vehicles }}</td>
+        <td>{{ r.created_at }}</td><td>{{ r.pin_set_at or '' }}</td><td>{{ r.last_login or '' }}</td>
+        <td>{{ 'temporary 0000' if r.pin_default else ('must reset' if r.must_reset else 'set') }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+</section>
+
+<section class="card">
+  <h2>Last 14 days</h2>
+  <div class="table-wrap"><table class="data">
+    <thead><tr><th>Day</th><th>Visitors</th><th>New</th><th>Page views</th><th>Searches</th><th>Not found</th>
+      <th>📞 Calls</th><th>💬 WhatsApp</th><th>Group asks</th><th>PINs set</th></tr></thead>
+    <tbody>{% for r in days %}<tr><td>{{ r.d }}</td><td>{{ r.visitors }}</td><td>{{ r.new_visitors }}</td><td>{{ r.views }}</td>
+      <td>{{ r.searches }}</td><td>{{ r.not_found }}</td><td>{{ r.calls }}</td><td>{{ r.whatsapps }}</td>
+      <td>{{ r.group_asks }}</td><td>{{ r.pins }}</td></tr>{% endfor %}</tbody>
+  </table></div>
+</section>
+
+<section class="card">
+  <h2>Searched but not found</h2>
+  <p class="muted" style="margin:0 0 .4rem">Cars (or houses) people looked for that aren't registered yet.</p>
+  <div class="table-wrap"><table class="data sortable">
+    <thead><tr><th>Typed</th><th>Tab</th><th>Times</th><th>Last</th></tr></thead>
+    <tbody>{% for r in not_found %}<tr><td><code>{{ r.q }}</code></td><td>{{ r.by }}</td><td>{{ r.n }}</td><td>{{ r.last }}</td></tr>
+    {% else %}<tr><td colspan="4" class="muted">None yet</td></tr>{% endfor %}</tbody>
+  </table></div>
+  <p class="muted" style="margin:.6rem 0 0">Busiest hours (searches):
+    {% for h in hours %}<span style="white-space:nowrap">{{ '%02d' % h.h }}:00 → {{ h.n }}</span>{{ ' · ' if not loop.last }}{% else %}—{% endfor %}</p>
+</section>
+
+<section class="card">
+  <h2>Profile changes &amp; admin actions</h2>
+  <div class="table-wrap"><table class="data">
+    <thead><tr><th>When</th><th>What</th><th>Details</th></tr></thead>
+    <tbody>{% for r in changes %}<tr><td style="white-space:nowrap">{{ r.ts }}</td><td>{{ r.name }}</td>
+      <td style="font-size:.8rem;word-break:break-word">{{ d(r) }}</td></tr>
+    {% else %}<tr><td colspan="3" class="muted">None yet</td></tr>{% endfor %}</tbody>
+  </table></div>
+</section>
+
+<section class="card">
+  <h2>Problems</h2>
+  <div class="table-wrap"><table class="data">
+    <thead><tr><th>When</th><th>What</th><th>Page</th><th>Details</th></tr></thead>
+    <tbody>{% for r in problems %}<tr><td style="white-space:nowrap">{{ r.ts }}</td><td>{{ r.name }}</td><td>{{ r.path }}</td>
+      <td style="font-size:.8rem;word-break:break-word">{{ d(r) }}</td></tr>
+    {% else %}<tr><td colspan="4" class="muted">None 🎉</td></tr>{% endfor %}</tbody>
+  </table></div>
+</section>
+
+<section class="card">
+  <h2>Recent activity</h2>
+  <p class="pills">
+    {% for k, label in [('', 'All but page views'), ('search', 'Searches'), ('click', 'Clicks'), ('auth', 'Sign-in'),
+                         ('profile', 'Profiles'), ('guard', 'Guard'), ('admin', 'Admin'), ('view', 'Page views'), ('problem', 'Problems')] %}
+      <a class="{{ 'active' if kind == k }}" href="{{ url_for('admin_usage', kind=k) if k else url_for('admin_usage') }}">{{ label }}</a>
+    {% endfor %}
+  </p>
+  <div class="table-wrap"><table class="data">
+    <thead><tr><th>When</th><th>Kind</th><th>What</th><th>App</th><th>Who</th><th>Device</th><th>Details</th></tr></thead>
+    <tbody>{% for r in recent %}<tr>
+      <td style="white-space:nowrap">{{ r.ts }}</td><td>{{ r.kind }}</td><td>{{ r.name }}</td><td>{{ r.ui }}</td>
+      <td style="white-space:nowrap">{{ (r.resident | phone) if r.resident else (r.role if r.role != 'resident' else '') }}
+        <span class="muted" style="font-size:.75rem">#{{ (r.visitor or '')[:6] }}</span></td>
+      <td style="font-size:.8rem">{{ r.device }} · {{ r.browser }}{{ ' · app' if r.standalone }}</td>
+      <td style="font-size:.8rem;word-break:break-word">{{ r.path if r.kind == 'view' else d(r) }}</td></tr>
+    {% else %}<tr><td colspan="7" class="muted">Nothing yet</td></tr>{% endfor %}</tbody>
+  </table></div>
+</section>
+{% endblock %}

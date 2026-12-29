@@ -59,7 +59,7 @@
         <div class="house">🏠 ${esc(r.house)} ${r.floor ? `<small>${esc(r.floor)}</small>` : ''}</div>
         <div class="who">${esc(r.name)}</div>
         <div><span class="tag">✓ Resident</span> <span class="plate">${esc(r.plate)}</span></div>
-        ${r.phone ? `<a class="call" href="tel:${esc(r.phone)}">📞 <span>${esc(r.phone)}</span></a>` : ''}
+        ${r.phone ? `<a class="call" href="tel:${esc(r.phone)}" data-t="guard_call" data-plate="${esc(r.plate)}" data-house="${esc(r.house)}">📞 <span>${esc(r.phone)}</span></a>` : ''}
       </div>`;
     }
     return `<div class="g-card visitor">
